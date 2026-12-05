@@ -29,7 +29,7 @@ from homeassistant.helpers.entity_registry import (
 )
 import homeassistant.util.dt as dt_util
 
-from .const import DOMAIN, CONF_ACTIVATION_CODE, CONF_ENERGY_SENSOR, CONF_ENERGY_TAG, CONF_DRIVER_1_NAME, CONF_DRIVER_1_SENSOR, CONF_DRIVER_1_TRIGGER, CONF_DRIVER_1_NOTIFY, CONF_DRIVER_2_NAME, CONF_DRIVER_2_SENSOR, CONF_DRIVER_2_TRIGGER, CONF_DRIVER_2_NOTIFY, CONF_LS_COMING_HOME_ON, CONF_LS_COMING_HOME_SCENE, CONF_LS_COMING_HOME_BRIGHTNESS, CONF_LS_LEAVING_HOME_OFF, CONF_LS_LEAVING_HOME_SCENE, CONF_LS_NIGHT_OFF, CONF_LS_NIGHT_OFF_SCENE, CONF_LS_NIGHT_ON, CONF_LS_NIGHT_ON_SCENE, CONF_LS_NIGHT_ON_BRIGHTNESS, CONF_LS_MORNING_ON, CONF_LS_MORNING_SCENE, CONF_LS_MORNING_BRIGHTNESS, CONF_LS_SUN_CHECK, CONF_ALARM_PANEL, CONF_DEFENSE_LIGHTS, CONF_DEFENSE_SPEAKERS, CONF_SMOKE_SENSORS, CONF_FIRE_LIGHTS, CONF_FIRE_SHUTTERS, CONF_GUARD_MODE, GUARD_MODE_AUTONOMOUS, GUARD_MODE_MANUAL, GUARD_MODE_DISABLED, CONF_SECURITY_NOTIFY, CONF_EMERGENCY_CONTACTS, CONF_ALARM_MSG, CONF_CENTRAL_VENT, CONF_ENABLE_HUMIDITY, CONF_ZONE_VENT, CONF_HUMIDITY_SENSOR, CONF_ENABLE_NIGHT_VENT, CONF_FAMILY_CALENDAR, CONF_EARLY_BIRD_SENSORS, CONF_EARLY_BIRD_WINDOW, GHOST_WINDOW_SECONDS, CONF_PERIMETER_SENSORS, CONF_PERIMETER_COOLDOWN
+from .const import DOMAIN, CONF_ACTIVATION_CODE, CONF_ENERGY_SENSOR, CONF_ENERGY_TAG, CONF_DRIVER_1_NAME, CONF_DRIVER_1_SENSOR, CONF_DRIVER_1_TRIGGER, CONF_DRIVER_1_NOTIFY, CONF_DRIVER_2_NAME, CONF_DRIVER_2_SENSOR, CONF_DRIVER_2_TRIGGER, CONF_DRIVER_2_NOTIFY, CONF_LS_COMING_HOME_ON, CONF_LS_COMING_HOME_SCENE, CONF_LS_COMING_HOME_BRIGHTNESS, CONF_LS_LEAVING_HOME_OFF, CONF_LS_LEAVING_HOME_SCENE, CONF_LS_NIGHT_OFF, CONF_LS_NIGHT_OFF_SCENE, CONF_LS_NIGHT_ON, CONF_LS_NIGHT_ON_SCENE, CONF_LS_NIGHT_ON_BRIGHTNESS, CONF_LS_MORNING_ON, CONF_LS_MORNING_SCENE, CONF_LS_MORNING_BRIGHTNESS, CONF_LS_SUN_CHECK, CONF_ALARM_PANEL, CONF_DEFENSE_LIGHTS, CONF_DEFENSE_SPEAKERS, CONF_SMOKE_SENSORS, CONF_FIRE_LIGHTS, CONF_FIRE_SHUTTERS, CONF_GUARD_MODE, GUARD_MODE_AUTONOMOUS, GUARD_MODE_MANUAL, GUARD_MODE_DISABLED, CONF_SAFETY_NET_MODE, SAFETY_NET_AWAY_ONLY, SAFETY_NET_AWAY_AND_NIGHT, SAFETY_NET_DISABLED, CONF_SECURITY_NOTIFY, CONF_EMERGENCY_CONTACTS, CONF_ALARM_MSG, CONF_CENTRAL_VENT, CONF_ENABLE_HUMIDITY, CONF_ZONE_VENT, CONF_HUMIDITY_SENSOR, CONF_ENABLE_NIGHT_VENT, CONF_FAMILY_CALENDAR, CONF_EARLY_BIRD_SENSORS, CONF_EARLY_BIRD_WINDOW, GHOST_WINDOW_SECONDS, CONF_PERIMETER_SENSORS, CONF_PERIMETER_COOLDOWN
 from .api import AionLogicApiClient, ApiAuthError, ApiConnectionError, ApiTimeoutError
 
 _LOGGER = logging.getLogger(__name__)
@@ -122,6 +122,7 @@ class AionLogicCoordinator:
         self._active_simulation = None
         self._needs_sync = True
         self._motion_timers = {}
+        self._window_timers = {}
         self._perimeter_timers = {}
         
         # --- GHOST BOUNCE & RESTART PROTECTION ---
@@ -339,6 +340,10 @@ class AionLogicCoordinator:
             if timer_remove:
                 timer_remove()
         self._motion_timers = {}
+        for timer_remove in self._window_timers.values():
+            if timer_remove:
+                timer_remove()
+        self._window_timers = {}        
         self._perimeter_timers = {}
 
     async def update_options(self, new_options: dict) -> None:
@@ -523,7 +528,10 @@ class AionLogicCoordinator:
         
         if not target_zone_id or not zone_config: return
         motion_lights = zone_config.get("motion_lights", [])
-        is_security_motion = zone_config.get("enable_safety_net", False) or zone_config.get("is_night_origin", False)
+        safety_net_enabled_global = self.options.get(CONF_SAFETY_NET_MODE, SAFETY_NET_AWAY_ONLY) != SAFETY_NET_DISABLED
+        is_security_motion = safety_net_enabled_global and (
+            zone_config.get("enable_safety_net", False) or zone_config.get("is_night_origin", False)
+        )
         if not motion_lights and not is_security_motion: return
 
         if eff_state == "on" and is_security_motion:
@@ -1095,6 +1103,7 @@ class AionLogicCoordinator:
             "guard_mode": self.options.get(CONF_GUARD_MODE, GUARD_MODE_AUTONOMOUS),
             "alarm_panel_entity": self.options.get(CONF_ALARM_PANEL),
             "guard_autonomous_night_only": self.options.get("guard_autonomous_night_only", False),
+            "safety_net_mode": self.options.get(CONF_SAFETY_NET_MODE, SAFETY_NET_AWAY_ONLY),
             "defense_lights": self.options.get(CONF_DEFENSE_LIGHTS, []),
             "defense_speakers": self.options.get(CONF_DEFENSE_SPEAKERS, []),
             "defense_sirens": self.options.get("defense_sirens", []),
@@ -1438,7 +1447,14 @@ class AionLogicCoordinator:
                 
         for zone_data in self.options.values():
             if isinstance(zone_data, dict) and "window_sensors" in zone_data:
-                for w in zone_data["window_sensors"]: payload["sensors"][w] = self._get_state(w)
+                for w in zone_data["window_sensors"]:
+                    state_obj = self.hass.states.get(w)
+                    if state_obj:
+                        payload["sensors"][w] = self._get_state(w)
+                        if state_obj.last_changed:
+                            payload["sensors"][f"{w}_last_changed"] = state_obj.last_changed.isoformat()
+                    else:
+                        payload["sensors"][w] = None
             if isinstance(zone_data, dict) and "motion_sensors" in zone_data:
                 for m in zone_data["motion_sensors"]:
                     state_obj = self.hass.states.get(m)
@@ -1786,13 +1802,16 @@ class AionLogicCoordinator:
             scenario_state = str(self._get_state_attr(f"sensor.{DOMAIN}_scenario", "raw_scenario") or self._get_state(f"sensor.{DOMAIN}_scenario") or "").lower()
             if not persons_home or "nacht" in scenario_state or "slapen" in scenario_state:
                 if not persons_home and self.options.get("guard_autonomous_night_only", False):
-                    sun_state = self._get_state("sun.sun")
-                    try:
-                        sun_elev = float(self._get_state_attr("sun.sun", "elevation", 0) or 0)
-                    except Exception:
-                        sun_elev = 0.0
-                    is_dark = (sun_state == "below_horizon") or (sun_elev < 4.0)
-                    is_armed = is_dark
+                    if self._get_internal_switch_state("guard_master") == "on":
+                        is_armed = True
+                    else:
+                        sun_state = self._get_state("sun.sun")
+                        try:
+                            sun_elev = float(self._get_state_attr("sun.sun", "elevation", 0) or 0)
+                        except Exception:
+                            sun_elev = 0.0
+                        is_dark = (sun_state == "below_horizon") or (sun_elev < 4.0)
+                        is_armed = is_dark
                 else:
                     is_armed = True
         
@@ -1826,6 +1845,44 @@ class AionLogicCoordinator:
             if dev_class == "vibration":
                 _LOGGER.debug(f"Trillingssensor '{trigger_entity_id}' gedetecteerd. Debounce overgeslagen.")
             else:
+                if not is_armed:
+                    w_state_obj = self.hass.states.get(trigger_entity_id)
+                    w_age = (dt_util.utcnow() - w_state_obj.last_changed).total_seconds() if (w_state_obj and w_state_obj.last_changed) else 40.0
+                    if w_age < 38:
+                        if prev_timer := self._window_timers.pop(trigger_entity_id, None):
+                            prev_timer()
+                        _LOGGER.debug(f"Raam-stabilisatie (40s) gestart voor '{trigger_entity_id}' (status: {to_state}, buiten alarm).")
+                        from homeassistant.helpers.event import async_call_later
+                        async def _delayed_window_check(_):
+                            self._window_timers.pop(trigger_entity_id, None)
+                            if self._get_state(trigger_entity_id) != to_state:
+                                return
+                            now_armed = False
+                            gm = self.options.get(CONF_GUARD_MODE, GUARD_MODE_AUTONOMOUS)
+                            if gm == "manual" and self._get_internal_switch_state("guard_master") == "on":
+                                now_armed = True
+                            elif gm == "autonomous":
+                                p_home = any(self._get_state(p) == "home" for p in self.options.get("person_entities", []))
+                                if self._get_internal_switch_state("guest_mode") == "on": p_home = True
+                                s_state = str(self._get_state_attr(f"sensor.{DOMAIN}_scenario", "raw_scenario") or self._get_state(f"sensor.{DOMAIN}_scenario") or "").lower()
+                                if not p_home or "nacht" in s_state or "slapen" in s_state:
+                                    if not p_home and self.options.get("guard_autonomous_night_only", False):
+                                        if self._get_internal_switch_state("guard_master") == "on":
+                                            now_armed = True
+                                        else:
+                                            sun_s = self._get_state("sun.sun")
+                                            try: sun_e = float(self._get_state_attr("sun.sun", "elevation", 0) or 0)
+                                            except Exception: sun_e = 0.0
+                                            now_armed = (sun_s == "below_horizon") or (sun_e < 4.0)
+                                    else:
+                                        now_armed = True
+                            if now_armed:
+                                _LOGGER.debug(f"Raam-stabilisatie timer voor '{trigger_entity_id}' overgeslagen: systeem werd intussen gewapend.")
+                                return
+                            await self.async_trigger_main_logic(event)
+                        self._window_timers[trigger_entity_id] = async_call_later(self.hass, 40, _delayed_window_check)
+                        return
+                
                 if is_armed and to_state in ["on", "open"]:
                     if is_entry_zone_trigger:
                         self._entry_delay_expires = dt_util.utcnow() + timedelta(seconds=45)
@@ -1869,20 +1926,27 @@ class AionLogicCoordinator:
                     is_armed = True
                 elif guard_mode == "autonomous":
                     persons_home = any(self._get_state(p) == "home" for p in self.options.get("person_entities", []))
+                    if self._get_internal_switch_state("guest_mode") == "on": persons_home = True
                     scenario_state = str(self._get_state_attr(f"sensor.{DOMAIN}_scenario", "raw_scenario") or self._get_state(f"sensor.{DOMAIN}_scenario") or "").lower()
                     if not persons_home or "nacht" in scenario_state or "slapen" in scenario_state:
                         if not persons_home and self.options.get("guard_autonomous_night_only", False):
-                            sun_state = self._get_state("sun.sun")
-                            try:
-                                sun_elev = float(self._get_state_attr("sun.sun", "elevation", 0) or 0)
-                            except Exception:
-                                sun_elev = 0.0
-                            is_dark = (sun_state == "below_horizon") or (sun_elev < 4.0)
-                            is_armed = is_dark
+                            if self._get_internal_switch_state("guard_master") == "on":
+                                is_armed = True
+                            else:
+                                sun_state = self._get_state("sun.sun")
+                                try:
+                                    sun_elev = float(self._get_state_attr("sun.sun", "elevation", 0) or 0)
+                                except Exception:
+                                    sun_elev = 0.0
+                                is_dark = (sun_state == "below_horizon") or (sun_elev < 4.0)
+                                is_armed = is_dark
                         else:
                             is_armed = True
 
                 if is_armed:
+                    safety_net_mode = self.options.get(CONF_SAFETY_NET_MODE, SAFETY_NET_AWAY_ONLY)
+                    persons_home_now = any(self._get_state(p) == "home" for p in self.options.get("person_entities", [])) or self._get_internal_switch_state("guest_mode") == "on"
+                    layer_2_allowed = (safety_net_mode == SAFETY_NET_AWAY_AND_NIGHT) or (safety_net_mode == SAFETY_NET_AWAY_ONLY and not persons_home_now)                    
                     for key, zone_cfg in self.options.items():
                         if (key.startswith("area_") or key.startswith("zone_")) and isinstance(zone_cfg, dict):
                             windows = zone_cfg.get("window_sensors", [])
@@ -1895,9 +1959,11 @@ class AionLogicCoordinator:
                                 
                                 # STATE MEMORY: Als de deur intussen dicht is, maar wel de trigger was
                                 if is_armed and is_window_trigger and trigger_memory_state in ["on", "open"] and trigger_entity_id in windows:
-                                    any_window_open = True                                
-                                any_motion_active = any(self._get_state(m) == "on" for m in motions)
-                                safety_net_enabled = zone_cfg.get("enable_safety_net", False)
+                                    any_window_open = True
+                                any_motion_active = any(str(self._get_state(m) or "").lower() in ("on", "detected", "true") for m in motions)
+                                if is_motion_trigger and trigger_entity_id in motions and str(trigger_memory_state).lower() not in ("off", "false", "clear", "idle", "none", "", "unavailable", "unknown"):
+                                    any_motion_active = True
+                                safety_net_enabled = zone_cfg.get("enable_safety_net", False) and layer_2_allowed
                                 
                                 if (any_window_open or safety_net_enabled) and any_motion_active:
                                     level_2_intrusion = True
@@ -1924,6 +1990,9 @@ class AionLogicCoordinator:
             if is_armed and is_window_trigger and trigger_memory_state in ["on", "open"]:
                 payload["sensors"][trigger_entity_id] = trigger_memory_state
                 _LOGGER.debug(f"State Memory: {trigger_entity_id} geforceerd naar '{trigger_memory_state}' voor de Cloud payload.")
+            if is_motion_trigger and str(trigger_memory_state).lower() not in ("off", "false", "clear", "idle", "none", "", "unavailable", "unknown"):
+                payload["sensors"][trigger_entity_id] = trigger_memory_state
+                _LOGGER.debug(f"State Memory: Beweging '{trigger_entity_id}' geforceerd naar '{trigger_memory_state}' voor de Cloud payload.")                
             
             # Injecteer Level 2 & Camera info
             payload["sensors"]["level_2_intrusion"] = level_2_intrusion
