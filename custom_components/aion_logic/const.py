@@ -80,6 +80,7 @@ SWITCH_COMING_HOME = "coming_home"
 SWITCH_GUEST_MODE = "guest_mode"
 SWITCH_GUARD_PAUSE = "guard_pause"
 SWITCH_GUARD_MASTER = "guard_master"
+SWITCH_SAFETY_NET = "safety_net"
 
 # Ventilation & Air Quality
 CONF_CENTRAL_VENT = "central_ventilation_unit"
