@@ -528,7 +528,10 @@ class AionLogicCoordinator:
         
         if not target_zone_id or not zone_config: return
         motion_lights = zone_config.get("motion_lights", [])
-        safety_net_enabled_global = self.options.get(CONF_SAFETY_NET_MODE, SAFETY_NET_AWAY_ONLY) != SAFETY_NET_DISABLED
+        safety_net_enabled_global = (
+            self.options.get(CONF_SAFETY_NET_MODE, SAFETY_NET_AWAY_ONLY) != SAFETY_NET_DISABLED
+            and self._get_internal_switch_state("safety_net", "on") == "on"
+        )
         is_security_motion = safety_net_enabled_global and (
             zone_config.get("enable_safety_net", False) or zone_config.get("is_night_origin", False)
         )
@@ -869,7 +872,7 @@ class AionLogicCoordinator:
         
         triggers = []
         # Main switches
-        for switch_key in ["coming_home", "guest_mode", "guard_pause", "guard_master"]:
+        for switch_key in ["coming_home", "guest_mode", "guard_pause", "guard_master", "safety_net"]:
             if uid := self._entity_registry.async_get_entity_id("switch", DOMAIN, f"{self.entry.entry_id}_{switch_key}"):
                 triggers.append(uid)
         
@@ -1030,13 +1033,13 @@ class AionLogicCoordinator:
 
         _LOGGER.debug("Alle listeners zijn geregistreerd.")
 
-    def _get_internal_switch_state(self, switch_type: str) -> str:
+    def _get_internal_switch_state(self, switch_type: str, default: str = "off") -> str:
         entity_reg = self._entity_registry
-        if not entity_reg: return "off"
+        if not entity_reg: return default
         unique_id = f"{self.entry.entry_id}_{switch_type}"
         entity_id = entity_reg.async_get_entity_id("switch", DOMAIN, unique_id)
-        if entity_id: return self._get_state(entity_id) or "off"
-        return "off"
+        if entity_id: return self._get_state(entity_id) or default
+        return default
 
     def _get_state(self, entity_id: str) -> str | None:
         if not entity_id: return None
@@ -1381,7 +1384,8 @@ class AionLogicCoordinator:
                 "outdoor_humidity": outdoor_humidity,
                 "energy_cheap": is_energy_cheap,
                 "guard_pause": self._get_internal_switch_state("guard_pause"),   
-                "guard_master": self._get_internal_switch_state("guard_master"), 
+                "guard_master": self._get_internal_switch_state("guard_master"),
+                "safety_net": self._get_internal_switch_state("safety_net", "on"),
                 "gasten_aanwezig": self._get_internal_switch_state("guest_mode"),
                 "onderweg_naar_huis": self._get_internal_switch_state("coming_home"),
                 "current_indoor_temp": current_indoor_temp,
@@ -1944,9 +1948,15 @@ class AionLogicCoordinator:
                             is_armed = True
 
                 if is_armed:
+                    safety_net_switch_on = self._get_internal_switch_state("safety_net", "on") == "on"
                     safety_net_mode = self.options.get(CONF_SAFETY_NET_MODE, SAFETY_NET_AWAY_ONLY)
                     persons_home_now = any(self._get_state(p) == "home" for p in self.options.get("person_entities", [])) or self._get_internal_switch_state("guest_mode") == "on"
-                    layer_2_allowed = (safety_net_mode == SAFETY_NET_AWAY_AND_NIGHT) or (safety_net_mode == SAFETY_NET_AWAY_ONLY and not persons_home_now)                    
+                    if not safety_net_switch_on or safety_net_mode == SAFETY_NET_DISABLED:
+                        layer_2_allowed = False
+                    elif guard_mode == "manual":
+                        layer_2_allowed = True
+                    else:
+                        layer_2_allowed = (safety_net_mode == SAFETY_NET_AWAY_AND_NIGHT) or (safety_net_mode == SAFETY_NET_AWAY_ONLY and not persons_home_now)                    
                     for key, zone_cfg in self.options.items():
                         if (key.startswith("area_") or key.startswith("zone_")) and isinstance(zone_cfg, dict):
                             windows = zone_cfg.get("window_sensors", [])
