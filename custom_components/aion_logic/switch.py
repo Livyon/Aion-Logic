@@ -13,7 +13,8 @@ from .const import (
     SWITCH_COMING_HOME,
     SWITCH_GUEST_MODE,
     SWITCH_GUARD_PAUSE,
-    SWITCH_GUARD_MASTER
+    SWITCH_GUARD_MASTER,
+    SWITCH_SAFETY_NET
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -41,25 +42,30 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
         entry, SWITCH_GUARD_MASTER, "Aion Guard Master", "mdi:shield-lock",
         "Manuele hoofdschakelaar."
     ))
+    entities.append(AionLogicInternalSwitch(
+        entry, SWITCH_SAFETY_NET, "Aion Slim Vangnet", "mdi:motion-sensor",
+        "Schakelt binnensensoren (Laag 2) in of uit.",
+        default_on=True
+    ))    
 
     async_add_entities(entities)
 
 class AionLogicInternalSwitch(SwitchEntity, RestoreEntity):
     """Standaard Aion Schakelaar (v2.2 Base)."""
-    def __init__(self, entry, switch_type, name, icon, description):
+    def __init__(self, entry, switch_type, name, icon, description, default_on=False):
         self._entry = entry
         self._switch_type = switch_type
         self._attr_has_entity_name = True
         self._attr_name = name
         self._attr_icon = icon
         self._attr_unique_id = f"{entry.entry_id}_{switch_type}"
-        self._attr_is_on = False
+        self._attr_is_on = default_on
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Aion Logic")
         self._attr_extra_state_attributes = {"description": description}
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        if (last_state := await self.async_get_last_state()) is not None:
+        if (last_state := await self.async_get_last_state()) is not None and last_state.state in ("on", "off"):
             self._attr_is_on = (last_state.state == "on")
 
     async def async_turn_on(self, **kwargs):
