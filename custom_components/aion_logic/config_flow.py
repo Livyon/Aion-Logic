@@ -139,6 +139,10 @@ def _get_safety_schema(options: dict, notify_services: list = None) -> vol.Schem
     if notify_services is None:
         notify_services = []
 
+    current_sn_mode = options.get(CONF_SAFETY_NET_MODE, SAFETY_NET_AWAY_ONLY)
+    if current_sn_mode not in (SAFETY_NET_AWAY_ONLY, SAFETY_NET_AWAY_AND_NIGHT):
+        current_sn_mode = SAFETY_NET_AWAY_ONLY    
+
     return vol.Schema({
         # SECTIE 1: INBRAAK (Active Defense)
         vol.Required(CONF_GUARD_MODE, default=options.get(CONF_GUARD_MODE, GUARD_MODE_AUTONOMOUS)): selector.SelectSelector(
@@ -152,12 +156,11 @@ def _get_safety_schema(options: dict, notify_services: list = None) -> vol.Schem
             )
         ),
         vol.Optional("guard_autonomous_night_only", default=options.get("guard_autonomous_night_only", False)): selector.BooleanSelector(),
-        vol.Required(CONF_SAFETY_NET_MODE, default=options.get(CONF_SAFETY_NET_MODE, SAFETY_NET_AWAY_ONLY)): selector.SelectSelector(
+        vol.Required(CONF_SAFETY_NET_MODE, default=current_sn_mode): selector.SelectSelector(
             selector.SelectSelectorConfig(
                 options=[
                     {"value": SAFETY_NET_AWAY_ONLY, "label": "Enkel bij Afwezigheid (Aanbevolen)"},
                     {"value": SAFETY_NET_AWAY_AND_NIGHT, "label": "Afwezig + Nacht (Met Startpunt Nacht)"},
-                    {"value": SAFETY_NET_DISABLED, "label": "Uitgeschakeld"},
                 ],
                 mode=selector.SelectSelectorMode.DROPDOWN
             )
