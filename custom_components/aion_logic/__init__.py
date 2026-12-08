@@ -943,8 +943,21 @@ class AionLogicCoordinator:
             self._listeners.append(self.hass.bus.async_listen("zha_event", async_handle_zha_event))
 
         if climate_sensors:
+            async def async_handle_climate_trigger(event):
+                old_state = event.data.get("old_state")
+                new_state = event.data.get("new_state")
+                if not old_state or not new_state:
+                    return
+                if old_state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN) or new_state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+                    return
+                old_temp = old_state.attributes.get("temperature")
+                new_temp = new_state.attributes.get("temperature")
+                if new_temp is None or old_temp == new_temp:
+                    return
+                await self.async_trigger_main_logic(event)
+            
             _LOGGER.debug(f"Listener geregistreerd voor Thermostaten (Manuele Override): {len(climate_sensors)} sensoren.")
-            self._listeners.append(async_track_state_change_event(self.hass, list(set(climate_sensors)), self.async_trigger_main_logic))        
+            self._listeners.append(async_track_state_change_event(self.hass, list(set(climate_sensors)), async_handle_climate_trigger))        
 
         self._listeners.append(async_track_time_change(self.hass, self.async_trigger_main_logic, hour=23, minute=0, second=0))
         self._listeners.append(async_track_time_change(self.hass, self.async_trigger_main_logic, hour=4, minute=59, second=59))
@@ -1238,6 +1251,7 @@ class AionLogicCoordinator:
             "previous_scenario": self._get_state_attr(f"sensor.{DOMAIN}_scenario", "raw_scenario") or "unknown",
             "previous_scenario_display": self._get_state("sensor.aion_logic_scenario"),
             "is_recent_restart": (nu - getattr(self, '_startup_time', nu)).total_seconds() < 300,
+            "is_executing_actions": self._action_lock.locked(),
         }
 
         if context_data["is_time_simulated"]:
