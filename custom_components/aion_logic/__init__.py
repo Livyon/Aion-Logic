@@ -134,6 +134,8 @@ class AionLogicCoordinator:
         self._fail_count = 0 
         self._fail_threshold = 3
         self._action_lock = asyncio.Lock()
+        self._last_climate_cmd = {}
+        self._last_climate_cmd_time = {}        
 
     async def _async_extract_camera_media(self, camera_entity, timeout_live=4.0, ignore_time_limit=False):
         """Haalt het beste beeld van de camera (Live of Media Source) als base64."""
@@ -954,6 +956,12 @@ class AionLogicCoordinator:
                 new_temp = new_state.attributes.get("temperature")
                 if new_temp is None or old_temp == new_temp:
                     return
+                old_cur = old_state.attributes.get("current_temperature")
+                new_cur = new_state.attributes.get("current_temperature")
+                if (old_cur is None) != (new_cur is None):
+                    return
+                if old_temp is None and old_state.state != "off":                    
+                    return
                 await self.async_trigger_main_logic(event)
             
             _LOGGER.debug(f"Listener geregistreerd voor Thermostaten (Manuele Override): {len(climate_sensors)} sensoren.")
@@ -1364,11 +1372,23 @@ class AionLogicCoordinator:
                         except: pass
                     hvac_mode_zone = self._get_state(clim_ents[0])
 
+                last_cmd_age_sec = None
+                if clim_ents:
+                    now_utc_cmd = dt_util.utcnow()
+                    ages = [
+                        (now_utc_cmd - self._last_climate_cmd_time[ce]).total_seconds()
+                        for ce in clim_ents
+                        if ce in self._last_climate_cmd_time
+                    ]
+                    if ages:
+                        last_cmd_age_sec = round(min(ages), 1)
+                
                 climate_zones_data[key] = {
                     "lookup_prefix": value.get("lookup_prefix"),
                     "current_temp": current_temp_zone,
                     "target_temp": target_temp_zone,
-                    "hvac_mode": hvac_mode_zone,                    
+                    "hvac_mode": hvac_mode_zone,
+                    "last_cmd_age_sec": last_cmd_age_sec,
                     "window_sensors": value.get("window_sensors", []),
                     "motion_sensors": value.get("motion_sensors", []),
                     "enable_safety_net": value.get("enable_safety_net", False),
@@ -1699,6 +1719,15 @@ class AionLogicCoordinator:
                                 should_act = False
                         # --- EINDE MEDIA VALVE ---
 
+                    if should_act and exec_domain in ["climate", "mypyllant"] and exec_service in ["set_hvac_mode", "set_manual_mode_setpoint", "set_temperature"]:
+                        cmd_val = exec_data.get("hvac_mode") if exec_service == "set_hvac_mode" else exec_data.get("temperature")
+                        prev_cmd = self._last_climate_cmd.get((ent_id, exec_service))
+                        if prev_cmd is not None:
+                            prev_val, prev_ts = prev_cmd
+                            if prev_val == cmd_val and (dt_util.utcnow() - prev_ts).total_seconds() < 45:
+                                should_act = False
+                                _LOGGER.debug(f"Climate Actuator Cooldown (45s): Identiek commando '{exec_service}' ({cmd_val}) voor '{ent_id}' overgeslagen.")
+                    
                     if should_act:
                         try:
                             # PRIO: Fire-and-forget om de loop vrij te houden, MAAR met rate-limit voor thermostaten
@@ -1707,8 +1736,18 @@ class AionLogicCoordinator:
                             if exec_domain == "media_player":
                                 await self.hass.services.async_call(exec_domain, exec_service, exec_data, blocking=False)
                             else:
-                                await self.hass.services.async_call(exec_domain, exec_service, exec_data, blocking=False)                               
-                            
+                                await self.hass.services.async_call(exec_domain, exec_service, exec_data, blocking=False)
+
+                            if exec_domain in ["climate", "mypyllant"] and exec_service in ["set_hvac_mode", "set_manual_mode_setpoint", "set_temperature"]:
+                                now_cmd_ts = dt_util.utcnow()
+                                cmd_val = exec_data.get("hvac_mode") if exec_service == "set_hvac_mode" else exec_data.get("temperature")
+                                if exec_service == "set_hvac_mode":
+                                    prev_mode = self._last_climate_cmd.get((ent_id, "set_hvac_mode"))
+                                    if not prev_mode or prev_mode[0] != cmd_val:
+                                        self._last_climate_cmd.pop((ent_id, "set_manual_mode_setpoint"), None)
+                                        self._last_climate_cmd.pop((ent_id, "set_temperature"), None)
+                                self._last_climate_cmd[(ent_id, exec_service)] = (cmd_val, now_cmd_ts)
+                                self._last_climate_cmd_time[ent_id] = now_cmd_ts                            
                             executed_count += 1
                             if is_critical:
                                 await asyncio.sleep(3.0) # ⏱️ API Rate Limiter: 3.0s tegen Vaillant 429 Too Many Requests
