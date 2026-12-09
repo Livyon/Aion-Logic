@@ -952,15 +952,18 @@ class AionLogicCoordinator:
                     return
                 if old_state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN) or new_state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
                     return
-                old_temp = old_state.attributes.get("temperature")
-                new_temp = new_state.attributes.get("temperature")
-                if new_temp is None or old_temp == new_temp:
-                    return
+
                 old_cur = old_state.attributes.get("current_temperature")
                 new_cur = new_state.attributes.get("current_temperature")
                 if (old_cur is None) != (new_cur is None):
                     return
-                if old_temp is None and old_state.state != "off":                    
+                old_temp = old_state.attributes.get("temperature")
+                new_temp = new_state.attributes.get("temperature")
+                temp_changed = (new_temp is not None and old_temp != new_temp)
+                mode_changed_off = (old_state.state != new_state.state) and (old_state.state == "off" or new_state.state == "off")
+                if not temp_changed and not mode_changed_off:
+                    return
+                if temp_changed and not mode_changed_off and old_temp is None and old_state.state != "off":                    
                     return
                 await self.async_trigger_main_logic(event)
             
@@ -1414,6 +1417,7 @@ class AionLogicCoordinator:
         payload = {
             "config": config_data, "context": context_data,
             "sensors": {
+                "systeem_keuze": self.options.get("systeem_keuze_direct", "Ambisense/MyPyllant"),
                 "outdoor_temp": outdoor_temp,
                 "outdoor_humidity": outdoor_humidity,
                 "energy_cheap": is_energy_cheap,
@@ -1582,6 +1586,9 @@ class AionLogicCoordinator:
         actions = sorted(actions, key=_sort_actions)
 
         executed_count = 0
+        is_local_climate = (self.options.get("systeem_keuze_direct", "Ambisense/MyPyllant") != "Ambisense/MyPyllant")
+        climate_cooldown_sec = 15 if is_local_climate else 45
+        climate_pacing_sec = 0.5 if is_local_climate else 3.0        
         
         for action in actions:
             try:
@@ -1724,9 +1731,9 @@ class AionLogicCoordinator:
                         prev_cmd = self._last_climate_cmd.get((ent_id, exec_service))
                         if prev_cmd is not None:
                             prev_val, prev_ts = prev_cmd
-                            if prev_val == cmd_val and (dt_util.utcnow() - prev_ts).total_seconds() < 45:
+                            if prev_val == cmd_val and (dt_util.utcnow() - prev_ts).total_seconds() < climate_cooldown_sec:
                                 should_act = False
-                                _LOGGER.debug(f"Climate Actuator Cooldown (45s): Identiek commando '{exec_service}' ({cmd_val}) voor '{ent_id}' overgeslagen.")
+                                _LOGGER.debug(f"Climate Actuator Cooldown ({climate_cooldown_sec}s): Identiek commando '{exec_service}' ({cmd_val}) voor '{ent_id}' overgeslagen.")
                     
                     if should_act:
                         try:
@@ -1750,7 +1757,7 @@ class AionLogicCoordinator:
                                 self._last_climate_cmd_time[ent_id] = now_cmd_ts                            
                             executed_count += 1
                             if is_critical:
-                                await asyncio.sleep(3.0) # ⏱️ API Rate Limiter: 3.0s tegen Vaillant 429 Too Many Requests
+                                await asyncio.sleep(climate_pacing_sec) # ⏱️ API Rate Limiter: 3.0s tegen Vaillant 429 Too Many Requests
                         except Exception as e:
                             if exec_domain == "media_player" and exec_service in ["repeat_set", "media_stop", "media_pause", "turn_off"]:
                                 _LOGGER.debug(f"🔉 Media actie '{exec_service}' op '{ent_id}' zacht genegeerd (Hardware limiet): {e}")
