@@ -1106,7 +1106,8 @@ async def test_coordinator_remaining_branches_payload_and_actions(
     assert coordinator._get_travel_time_minutes("sensor.waze_reistijd") is None
     hass.states.async_set("binary_sensor.deur_bat", "on", {"device_class": "battery"})
     heartbeat_payload = coordinator._build_main_logic_payload()
-    assert len(heartbeat_payload["sensors"]["low_batteries"]) >= 1    
+    assert len(heartbeat_payload["sensors"]["low_batteries"]) >= 1
+    hass.states.async_set("binary_sensor.hal_pir2", "off", {"friendly_name": "Hal PIR 2"})
     payload = coordinator._build_main_logic_payload(trigger_entity_id="binary_sensor.hal_pir2")
     assert "binary_sensor.hal_pir2" in payload["friendly_names"]
 
