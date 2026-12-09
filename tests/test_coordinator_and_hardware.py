@@ -25,9 +25,13 @@ async def _fast_sleep(_delay, *_args, **_kwargs):
     return await asyncio.sleep(0)
 
 
-async def _setup_aion(hass: HomeAssistant, entry):
+async def _setup_aion(hass: HomeAssistant, entry, options: dict | None = None):
     """Helper om Aion Logic schoon op te zetten met gemockte frontend-registratie."""
     entry.add_to_hass(hass)
+    if options:
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, **options}
+        )    
     with patch("custom_components.aion_logic.add_extra_js_url"):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
@@ -105,10 +109,10 @@ async def test_local_zigbee_spam_filter_and_zha_event(
     hass: HomeAssistant, mock_config_entry, mock_api_client
 ):
     """Hardware-Agnostische check (Lokaal/Zigbee): Spam-filter en stateless zha_event."""
-    hass.config_entries.async_update_entry(
+    coordinator = await _setup_aion(
+        hass,
         mock_config_entry,
         options={
-            **mock_config_entry.options,
             CONF_GUARD_MODE: GUARD_MODE_DISABLED,
             "systeem_keuze_direct": "Zigbee/Lokaal",
             "area_hal": {
@@ -121,8 +125,6 @@ async def test_local_zigbee_spam_filter_and_zha_event(
             },
         },
     )
-    coordinator = await _setup_aion(hass, mock_config_entry)
-    await coordinator.setup_listeners()
 
     # Registreer Zigbee apparaat en sensor voor zha_event routing
     dev_reg = dr.async_get(hass)
@@ -138,6 +140,7 @@ async def test_local_zigbee_spam_filter_and_zha_event(
         suggested_object_id="hal_motion",
         device_id=device.id,
     )
+    await coordinator.setup_listeners()    
     hass.states.async_set("binary_sensor.hal_motion", "off")
 
     light_on_calls = async_mock_service(hass, "light", "turn_on")
@@ -161,11 +164,11 @@ async def test_local_switch_strips_brightness_and_translates_fan(
     hass: HomeAssistant, mock_config_entry, mock_api_client
 ):
     """Hardware-Agnostische check (Lokaal): Switch stript brightness_pct en fan.set_percentage."""
-    hass.config_entries.async_update_entry(
+    coordinator = await _setup_aion(
+        hass,
         mock_config_entry,
-        options={**mock_config_entry.options, "systeem_keuze_direct": "Zigbee/Lokaal"},
+        options={"systeem_keuze_direct": "Zigbee/Lokaal"},
     )
-    coordinator = await _setup_aion(hass, mock_config_entry)
     hass.states.async_set("switch.hal_lamp", "off")
     hass.states.async_set("switch.badkamer_fan", "off")
 
@@ -197,10 +200,10 @@ async def test_local_life_safety_fire_and_intrusion(
     hass: HomeAssistant, mock_config_entry, mock_api_client
 ):
     """Test lokale noodreflexen (Brand & Inbraak) zonder internetverbinding."""
-    hass.config_entries.async_update_entry(
+    coordinator = await _setup_aion(
+        hass,
         mock_config_entry,
         options={
-            **mock_config_entry.options,
             CONF_FIRE_LIGHTS: ["light.vluchtweg"],
             CONF_FIRE_SHUTTERS: ["cover.rolluik_voor"],
             CONF_CENTRAL_VENT: "fan.wtw_unit",
@@ -210,7 +213,6 @@ async def test_local_life_safety_fire_and_intrusion(
             "area_woonkamer": {"climate_entities": ["climate.woonkamer"]},
         },
     )
-    coordinator = await _setup_aion(hass, mock_config_entry)
 
     ha_on = async_mock_service(hass, "homeassistant", "turn_on")
     ha_off = async_mock_service(hass, "homeassistant", "turn_off")
@@ -238,14 +240,11 @@ async def test_anchor_guard_blocks_false_gps_departure(
     hass: HomeAssistant, mock_config_entry, mock_api_client
 ):
     """Test dat Anchor Guard een GPS-vertrek blokkeert zolang Wi-Fi nog thuis is."""
-    hass.config_entries.async_update_entry(
+    coordinator = await _setup_aion(
+        hass,
         mock_config_entry,
-        options={
-            **mock_config_entry.options,
-            "wifi_tracker_sensors": ["sensor.kyle_wifi"],
-        },
+        options={"wifi_tracker_sensors": ["sensor.kyle_wifi"]},
     )
-    coordinator = await _setup_aion(hass, mock_config_entry)
     hass.states.async_set("sensor.kyle_wifi", "home")
 
     mock_api_client.trigger_main_logic.reset_mock()
@@ -266,16 +265,15 @@ async def test_dead_mans_switch_activates_emergency_fallback(
     hass: HomeAssistant, mock_config_entry, mock_api_client
 ):
     """Test dat 3 opeenvolgende Cloud-fouten de lokale noodloop activeren."""
-    hass.config_entries.async_update_entry(
+    coordinator = await _setup_aion(
+        hass,
         mock_config_entry,
         options={
-            **mock_config_entry.options,
             "systeem_keuze_direct": "Zigbee/Lokaal",
             "fallback_temp": 19.5,
             "area_woonkamer": {"climate_entities": ["climate.woonkamer"]},
         },
     )
-    coordinator = await _setup_aion(hass, mock_config_entry)
     mock_api_client.trigger_main_logic = AsyncMock(side_effect=ApiConnectionError("offline"))
 
     clim_mode = async_mock_service(hass, "climate", "set_hvac_mode")
