@@ -1,6 +1,7 @@
 """Tests voor Coordinator, Hardware-Agnostische aansturing, Anchor Guard en Noodloop."""
 import asyncio
 from datetime import timedelta
+import os
 import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -11,7 +12,7 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import async_mock_service
 
-from custom_components.aion_logic.api import ApiConnectionError
+from custom_components.aion_logic.api import ApiConnectionError, ApiTimeoutError
 from custom_components.aion_logic.const import (
     CONF_CENTRAL_VENT,
     CONF_DEFENSE_LIGHTS,
@@ -22,13 +23,16 @@ from custom_components.aion_logic.const import (
     CONF_DRIVER_1_TRIGGER,
     CONF_ENERGY_SENSOR,
     CONF_ENERGY_TAG,
+    CONF_EARLY_BIRD_SENSORS,
     CONF_FIRE_LIGHTS,
     CONF_FIRE_SHUTTERS,
     CONF_GUARD_MODE,
+    CONF_PERIMETER_COOLDOWN,
     CONF_PERIMETER_SENSORS,
     CONF_SECURITY_NOTIFY,
     CONF_SMOKE_SENSORS,
     DOMAIN,
+    GUARD_MODE_AUTONOMOUS,
     GUARD_MODE_DISABLED,
 )
 
@@ -612,4 +616,255 @@ async def test_proactive_start_and_main_logic_recovery_and_learning(
     assert mock_config_entry.options["minutes_per_degree"] == 30.0
     assert coordinator._boost_window is None
     assert mock_api_client.trigger_main_logic.call_count == 2
-    await hass.config_entries.async_unload(mock_config_entry.entry_id)    
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_media_source_cloud_api_and_local_media_extraction(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Test Media Source Stap 3: /api/ Bearer + ffmpeg extractie en lokaal /media/ bestand."""
+    coordinator = await _setup_aion(hass, mock_config_entry)
+    ent_reg = er.async_get(hass)
+    doorbell = ent_reg.async_get_or_create(
+        "camera", "nest", "nest_doorbell_1", suggested_object_id="voordeur_deurbel", original_name="Voordeur Deurbel"
+    )
+
+    fake_camera = SimpleNamespace(async_get_image=AsyncMock(side_effect=RuntimeError("sleep")))
+    root_folder = SimpleNamespace(
+        children=[SimpleNamespace(media_content_id="media-source://nest", title="Nest")]
+    )
+    cam_folder = SimpleNamespace(
+        children=[SimpleNamespace(media_content_id="media-source://nest/voordeur_deurbel", title="voordeur_deurbel", can_expand=True)]
+    )
+    event_folder = SimpleNamespace(
+        children=[SimpleNamespace(media_content_id="media-source://nest/event1", title="clip@2026-12-09.mp4")]
+    )
+
+    async def _browse(_hass, content_id):
+        if content_id is None:
+            return root_folder
+        if content_id == "media-source://nest":
+            return cam_folder
+        return event_folder
+
+    fake_ms_api = SimpleNamespace(
+        async_browse_media=_browse,
+        async_resolve_media=AsyncMock(return_value=SimpleNamespace(url="/api/nest/event_media/123")),
+    )
+    fake_resp = AsyncMock()
+    fake_resp.status = 200
+    fake_resp.headers = {"Content-Type": "video/mp4"}
+    fake_resp.read = AsyncMock(return_value=b"fake_mp4_bytes")
+    cm = AsyncMock()
+    cm.__aenter__.return_value = fake_resp
+    cm.__aexit__.return_value = False
+    fake_session = SimpleNamespace(get=lambda *a, **kw: cm)
+    admin_user = SimpleNamespace(is_admin=True, is_active=True, refresh_tokens={"r1": "rt"})
+
+    with (
+        patch.dict(
+            sys.modules,
+            {"homeassistant.components.camera": fake_camera, "homeassistant.components.media_source": fake_ms_api},
+        ),
+        patch.object(ha_components, "camera", fake_camera, create=True),
+        patch.object(ha_components, "media_source", fake_ms_api, create=True),
+        patch.object(hass.auth, "async_get_users", AsyncMock(return_value=[admin_user])),
+        patch.object(hass.auth, "async_create_access_token", return_value="jwt_token"),
+        patch("homeassistant.helpers.aiohttp_client.async_get_clientsession", return_value=fake_session),
+        patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout=b"jpeg_frame")),
+    ):
+        b64_cloud = await coordinator._async_extract_camera_media(doorbell.entity_id)
+    assert b64_cloud is not None
+
+    # Optie B: Lokaal /media/ bestand
+    media_dir = hass.config.path("media")
+    os.makedirs(media_dir, exist_ok=True)
+    local_jpg = os.path.join(media_dir, "snapshot.jpg")
+    with open(local_jpg, "wb") as f:
+        f.write(b"local_jpeg_bytes")
+
+    fake_ms_local = SimpleNamespace(
+        async_browse_media=_browse,
+        async_resolve_media=AsyncMock(return_value=SimpleNamespace(url="/media/snapshot.jpg")),
+    )
+    with (
+        patch.dict(
+            sys.modules,
+            {"homeassistant.components.camera": fake_camera, "homeassistant.components.media_source": fake_ms_local},
+        ),
+        patch.object(ha_components, "camera", fake_camera, create=True),
+        patch.object(ha_components, "media_source", fake_ms_local, create=True),
+    ):
+        b64_local = await coordinator._async_extract_camera_media(doorbell.entity_id)
+    assert b64_local is not None
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_ghost_departure_bounce_window_and_entry_delay_fusion(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Test Ghost Departure, Bounce Guard, Window 40s, Entry Delay en Level 2 Fusion."""
+    coordinator = await _setup_aion(
+        hass,
+        mock_config_entry,
+        options={
+            CONF_GUARD_MODE: GUARD_MODE_AUTONOMOUS,
+            "area_hal": {
+                "zone_name": "Hal",
+                "window_sensors": ["binary_sensor.voordeur"],
+                "motion_sensors": ["binary_sensor.hal_pir"],
+                "is_entry_zone": True,
+                "enable_safety_net": True,
+                "camera_entity": "camera.hal",
+            },
+        },
+    )
+    hass.states.async_set("person.kyle", "home")
+    hass.states.async_set("binary_sensor.voordeur", "off")
+    hass.states.async_set("binary_sensor.hal_pir", "off")
+    mock_api_client.trigger_main_logic.reset_mock()
+    real_sleep = asyncio.sleep
+
+    # 1. Ghost Departure zonder anchor -> zet departure time en listener
+    await coordinator.async_handle_person_state_trigger(
+        SimpleNamespace(
+            data={
+                "entity_id": "person.kyle",
+                "old_state": SimpleNamespace(state="home", attributes={}),
+                "new_state": SimpleNamespace(state="not_home", attributes={"gps_accuracy": 100.0}),
+            }
+        )
+    )
+    assert "person.kyle" in coordinator._person_departure_time
+
+    # Snelle terugkeer terwijl scenario "Thuis" is -> geblokkeerd door Ghost Bounce Guard
+    hass.states.async_set("sensor.aion_logic_scenario", "Thuis - Dag")
+    await coordinator.async_handle_person_state_trigger(
+        SimpleNamespace(
+            data={
+                "entity_id": "person.kyle",
+                "old_state": SimpleNamespace(state="not_home", attributes={}),
+                "new_state": SimpleNamespace(state="home", attributes={}),
+            }
+        )
+    )
+    mock_api_client.trigger_main_logic.assert_not_called()
+
+    # 2. Unarmed raam -> 40s stabilisatie-timer gestart
+    with patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)):
+        await coordinator.async_trigger_main_logic(
+            SimpleNamespace(data={"entity_id": "binary_sensor.voordeur", "new_state": SimpleNamespace(state="on")})
+        )
+    assert "binary_sensor.voordeur" in coordinator._window_timers
+
+    # 3. Armed Level 2 Sensor Fusion + Entry Delay
+    hass.states.async_set("person.kyle", "not_home")
+    hass.states.async_set("binary_sensor.hal_pir", "on")
+    with (
+        patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)),
+        patch.object(coordinator, "_async_extract_camera_media", AsyncMock(return_value="b64img")),
+    ):
+        await coordinator.async_trigger_main_logic(
+            SimpleNamespace(data={"entity_id": "binary_sensor.voordeur", "new_state": SimpleNamespace(state="on")})
+        )
+    sent_payload = mock_api_client.trigger_main_logic.call_args[0][0]
+    assert sent_payload["sensors"]["level_2_intrusion"] is True
+    assert sent_payload["sensors"]["camera_reflex"]["base64_image"] == "b64img"
+
+    # Beweging binnen Entry Delay wordt overgeslagen
+    mock_api_client.trigger_main_logic.reset_mock()
+    with patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)):
+        await coordinator.async_trigger_main_logic(
+            SimpleNamespace(data={"entity_id": "binary_sensor.hal_pir", "new_state": SimpleNamespace(state="on")})
+        )
+    mock_api_client.trigger_main_logic.assert_not_called()
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_listeners_proactive_interval_shadow_and_retry(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Test extra listeners (early bird, perimeter, climate, safety), interval, shadow en network retry."""
+    coordinator = await _setup_aion(
+        hass,
+        mock_config_entry,
+        options={
+            CONF_EARLY_BIRD_SENSORS: ["binary_sensor.bed_beweging"],
+            CONF_PERIMETER_SENSORS: ["binary_sensor.oprit_cam"],
+            CONF_PERIMETER_COOLDOWN: 15,
+            CONF_SMOKE_SENSORS: ["binary_sensor.rook_hal"],
+            CONF_FIRE_LIGHTS: ["light.vluchtweg"],
+            "area_wk": {
+                "climate_entities": ["climate.wk"],
+                "day_start": "07:00:00",
+                "night_start": "22:30:00",
+            },
+        },
+    )
+    real_sleep = asyncio.sleep
+    mock_api_client.trigger_main_logic.reset_mock()
+
+    # Climate manual setpoint update triggert cloud
+    with patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)):
+        hass.states.async_set("climate.wk", "heat", {"current_temperature": 20.0, "temperature": 20.0})
+        await hass.async_block_till_done()
+        hass.states.async_set("climate.wk", "heat", {"current_temperature": 20.0, "temperature": 21.5})
+        await hass.async_block_till_done()
+
+        # Early bird & Perimeter (2e keer binnen cooldown genegeerd)
+        hass.states.async_set("binary_sensor.bed_beweging", "on")
+        hass.states.async_set("binary_sensor.oprit_cam", "detected")
+        hass.states.async_set("binary_sensor.oprit_cam", "off")
+        hass.states.async_set("binary_sensor.oprit_cam", "detected")
+        await hass.async_block_till_done()
+    assert mock_api_client.trigger_main_logic.call_count >= 3
+
+    # Lokale rookmelder state-trigger voert emergency uit
+    ha_on = async_mock_service(hass, "homeassistant", "turn_on")
+    with patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)):
+        hass.states.async_set("binary_sensor.rook_hal", "on")
+        await hass.async_block_till_done()
+    assert len(ha_on) >= 1
+
+    # async_check_interval binnen monitor-venster (03:00 bij target 06:00)
+    mock_api_client.trigger_proactive_start.reset_mock()
+    monitor_dt = dt_util.now().replace(hour=3, minute=0, second=0, microsecond=0)
+    await coordinator.async_check_interval(monitor_dt)
+    mock_api_client.trigger_proactive_start.assert_called_once()
+
+    # Exact timer bij proactive_start (< 300s in de toekomst)
+    future_start = (dt_util.now() + timedelta(seconds=120)).strftime("%H:%M:%S")
+    mock_api_client.trigger_proactive_start = AsyncMock(
+        return_value={"calculated_start_time": future_start, "worst_zone": "woonkamer"}
+    )
+    with patch("homeassistant.helpers.event.async_call_later") as mock_later:
+        await coordinator.async_check_proactive_start()
+    mock_later.assert_called_once()
+    coordinator._boost_window = None
+
+    # Shadow logic foutpad & 1x1 PNG camera vervanging
+    with patch.object(coordinator, "_async_extract_camera_media", AsyncMock(return_value=None)):
+        mock_api_client.trigger_main_logic = AsyncMock(side_effect=RuntimeError("boom"))
+        res = await coordinator.async_run_shadow_logic(
+            {
+                "sensors": {
+                    "level_2_intrusion": True,
+                    "camera_reflex": {
+                        "entity_id": "camera.hal",
+                        "base64_image": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+                    },
+                }
+            }
+        )
+    assert res["success"] is False
+
+    # Enkele netwerkfout plant retry via async_call_later
+    mock_api_client.trigger_main_logic = AsyncMock(side_effect=ApiTimeoutError("timeout"))
+    with (
+        patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)),
+        patch("homeassistant.helpers.event.async_call_later") as mock_retry_later,
+    ):
+        await coordinator.async_trigger_main_logic()
+    mock_retry_later.assert_called_once()
+
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
