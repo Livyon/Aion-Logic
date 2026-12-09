@@ -430,7 +430,7 @@ async def test_pause_switch_double_on_and_calendar_parse_error(
             return {
                 "calendar.mix": {
                     "events": [
-                        {"summary": "Kapot", "start": "bad-date", "end": "bad-date"},
+                        {"summary": "Kapot"},
                         {"summary": "Geldig", "start": (now + timedelta(hours=1)).isoformat(), "end": (now + timedelta(hours=2)).isoformat()},
                     ]
                 }
