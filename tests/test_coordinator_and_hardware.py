@@ -1,5 +1,6 @@
 """Tests voor Coordinator, Hardware-Agnostische aansturing, Anchor Guard en Noodloop."""
 import asyncio
+from datetime import timedelta
 import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -7,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 import homeassistant.components as ha_components
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import async_mock_service
 
 from custom_components.aion_logic.api import ApiConnectionError
@@ -14,9 +16,18 @@ from custom_components.aion_logic.const import (
     CONF_CENTRAL_VENT,
     CONF_DEFENSE_LIGHTS,
     CONF_DEFENSE_SPEAKERS,
+    CONF_DRIVER_1_NAME,
+    CONF_DRIVER_1_NOTIFY,
+    CONF_DRIVER_1_SENSOR,
+    CONF_DRIVER_1_TRIGGER,
+    CONF_ENERGY_SENSOR,
+    CONF_ENERGY_TAG,
     CONF_FIRE_LIGHTS,
     CONF_FIRE_SHUTTERS,
     CONF_GUARD_MODE,
+    CONF_PERIMETER_SENSORS,
+    CONF_SECURITY_NOTIFY,
+    CONF_SMOKE_SENSORS,
     DOMAIN,
     GUARD_MODE_DISABLED,
 )
@@ -302,3 +313,296 @@ async def test_dead_mans_switch_activates_emergency_fallback(
     assert clim_mode[0].data["hvac_mode"] == "heat"
     assert clim_temp[0].data["temperature"] == 19.5
     await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_smart_weather_and_energy_triggers(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Test Smart Edge filters voor weer (>=0.5C) en energie (>500W met rate-limit)."""
+    coordinator = await _setup_aion(
+        hass,
+        mock_config_entry,
+        options={"p1_meter_sensor": "sensor.p1_power"},
+    )
+    mock_api_client.trigger_main_logic.reset_mock()
+    real_sleep = asyncio.sleep
+
+    with patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)):
+        # Weer shift >= 0.5C triggert, 0.2C niet
+        await coordinator.async_handle_smart_weather_trigger(
+            SimpleNamespace(data={"new_state": SimpleNamespace(state="sunny", attributes={"temperature": 12.0})})
+        )
+        await coordinator.async_handle_smart_weather_trigger(
+            SimpleNamespace(data={"new_state": SimpleNamespace(state="sunny", attributes={"temperature": 12.2})})
+        )
+        assert mock_api_client.trigger_main_logic.call_count == 1
+
+        # Energie > 500W triggert 1x binnen 300s rate-limit
+        await coordinator.async_handle_energy_trigger(
+            SimpleNamespace(data={"new_state": SimpleNamespace(state="650")})
+        )
+        await coordinator.async_handle_energy_trigger(
+            SimpleNamespace(data={"new_state": SimpleNamespace(state="900")})
+        )
+        assert mock_api_client.trigger_main_logic.call_count == 2
+
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_motion_dark_check_and_event_timer(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Test motion_only_when_dark bij daglicht en event-domein auto-off timer."""
+    coordinator = await _setup_aion(
+        hass,
+        mock_config_entry,
+        options={
+            CONF_GUARD_MODE: GUARD_MODE_DISABLED,
+            "area_gang": {
+                "zone_name": "Gang",
+                "motion_sensors": ["event.gang_radar"],
+                "motion_lights": ["light.gang_lamp"],
+                "motion_auto_on": True,
+                "motion_only_when_dark": True,
+                "motion_timer": 1,
+            },
+        },
+    )
+    light_on = async_mock_service(hass, "light", "turn_on")
+    hass.states.async_set("light.gang_lamp", "off")
+
+    # Overdag (elevation 25) -> geen auto-AAN
+    hass.states.async_set("sun.sun", "above_horizon", {"elevation": 25.0})
+    await coordinator.async_handle_motion_trigger(
+        SimpleNamespace(
+            data={
+                "entity_id": "event.gang_radar",
+                "old_state": SimpleNamespace(state="2026-01-01T10:00:00"),
+                "new_state": SimpleNamespace(state="2026-01-01T12:00:00"),
+            }
+        )
+    )
+    assert len(light_on) == 0
+
+    # Donker -> wel auto-AAN en timer gestart
+    hass.states.async_set("sun.sun", "below_horizon", {"elevation": -5.0})
+    await coordinator.async_handle_motion_trigger(
+        SimpleNamespace(
+            data={
+                "entity_id": "event.gang_radar",
+                "old_state": SimpleNamespace(state="2026-01-01T12:00:00"),
+                "new_state": SimpleNamespace(state="2026-01-01T21:00:00"),
+            }
+        )
+    )
+    assert len(light_on) == 1
+    assert "area_gang" in coordinator._motion_timers
+
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_notification_actions_and_payload_builder(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Test notificatie-acties en payload-opbouw met drivers, energie en batterijen."""
+    coordinator = await _setup_aion(
+        hass,
+        mock_config_entry,
+        options={
+            CONF_SECURITY_NOTIFY: "notify.mobile_app_kyle",
+            CONF_ENERGY_SENSOR: "sensor.tarief",
+            CONF_ENERGY_TAG: "low",
+            "p1_meter_sensor": "sensor.p1_power",
+            "boiler_entity": "water_heater.boiler",
+            "home_wifi_ssid": "ThuisNet",
+            "wifi_tracker_sensors": ["sensor.kyle_ssid"],
+            CONF_DRIVER_1_NAME: "Kyle",
+            CONF_DRIVER_1_SENSOR: "sensor.auto_kyle",
+            CONF_DRIVER_1_TRIGGER: "driving",
+            CONF_DRIVER_1_NOTIFY: "notify.mobile_app_kyle",
+            CONF_SMOKE_SENSORS: ["binary_sensor.rook_hal"],
+            CONF_PERIMETER_SENSORS: ["binary_sensor.oprit"],
+            "area_wk": {
+                "lookup_prefix": "woonkamer",
+                "climate_entities": ["climate.wk"],
+                "window_sensors": ["binary_sensor.raam_wk"],
+                "motion_sensors": ["binary_sensor.pir_wk"],
+            },
+        },
+    )
+    hass.states.async_set("sensor.tarief", "low")
+    hass.states.async_set("sensor.p1_power", "-1200")
+    hass.states.async_set("water_heater.boiler", "eco", {"current_temperature": 52.0})
+    hass.states.async_set("sensor.kyle_ssid", "ThuisNet")
+    hass.states.async_set("sensor.auto_kyle", "driving")
+    hass.states.async_set("sensor.raam_bat", "10", {"device_class": "battery"})
+    hass.states.async_set("binary_sensor.raam_wk", "off")
+    hass.states.async_set("binary_sensor.pir_wk", "off")
+    hass.states.async_set("climate.wk", "heat", {"current_temperature": 20.0, "temperature": 21.0})
+
+    payload = coordinator._build_main_logic_payload()
+    assert payload["sensors"]["energy_cheap"] is True
+    assert payload["sensors"]["wifi_connected"] is True
+    assert payload["sensors"]["boiler_temp"] == 52.0
+    assert payload["sensors"]["low_batteries"] == ["sensor.raam_bat"] or len(payload["sensors"]["low_batteries"]) == 1
+    assert payload["climate_zones"]["area_wk"]["current_temp"] == 20.0
+
+    notify_calls = async_mock_service(hass, "notify", "mobile_app_kyle")
+    real_sleep = asyncio.sleep
+    with (
+        patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)),
+        patch("homeassistant.helpers.event.async_call_later"),
+    ):
+        for act in (
+            "AION_GOING_HOME_YES",
+            "AION_ALARM_DISMISS",
+            "AION_ARM_SYSTEM",
+            "AION_EARLY_BIRD_CANCEL",
+            "AION_VACATION_YES",
+            "AION_DISARM_SYSTEM",
+            "AION_REMINDER_SNOOZE",
+            "AION_BATTERY_SNOOZE",
+        ):
+            await coordinator._async_handle_notification_action(SimpleNamespace(data={"action": act}))
+
+    assert len(notify_calls) >= 3
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_execute_actions_special_services_and_camera_live_proxy(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Test delay, wall_panel_popup, tts, smart valve en Camera Reflex live + proxy."""
+    coordinator = await _setup_aion(hass, mock_config_entry)
+    hass.states.async_set("climate.wk", "off")
+    hass.states.async_set("light.wk", "off")
+    hass.states.async_set("media_player.nest_hub", "idle")
+
+    notify_calls = async_mock_service(hass, "notify", "tablet")
+    tts_calls = async_mock_service(hass, "tts", "speak")
+    clim_calls = async_mock_service(hass, "climate", "set_hvac_mode")
+    mp_stop_calls = async_mock_service(hass, "media_player", "media_stop")
+
+    real_sleep = asyncio.sleep
+    with (
+        patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)),
+        patch("homeassistant.helpers.event.async_call_later"),
+    ):
+        executed = await coordinator._execute_actions_locked(
+            [
+                {"service": "delay", "data": {"seconds": 1}},
+                {
+                    "service": "wall_panel_popup",
+                    "data": {
+                        "device": "notify.tablet",
+                        "doorbell_path": "/lovelace/deurbel",
+                        "default_path": "/lovelace/home",
+                    },
+                },
+                {"service": "notify.tablet", "data": {"message": "Hallo"}},
+                {"service": "tts.speak", "data": {"entity_id": "media_player.nest_hub", "language": "nl"}},
+                {"service": "climate.set_hvac_mode", "data": {"entity_id": "climate.wk", "hvac_mode": "off"}},
+                {"service": "media_player.media_stop", "data": {"entity_id": "media_player.nest_hub"}},
+            ],
+            {},
+        )
+    assert executed == 2
+    assert len(notify_calls) == 4
+    assert notify_calls[3].data["data"]["tag"] == "aion_status_update"
+    assert tts_calls[0].data["language"] == "nl-NL"
+    assert len(clim_calls) == 0
+    assert len(mp_stop_calls) == 0
+
+    # Camera Reflex Stap 1: Live Snapshot (>15KB)
+    fake_camera_ok = SimpleNamespace(
+        async_get_image=AsyncMock(return_value=SimpleNamespace(content=b"x" * 16000))
+    )
+    fake_ms = SimpleNamespace(async_browse_media=AsyncMock(return_value=None))
+    with (
+        patch.dict(
+            sys.modules,
+            {
+                "homeassistant.components.camera": fake_camera_ok,
+                "homeassistant.components.media_source": fake_ms,
+            },
+        ),
+        patch.object(ha_components, "camera", fake_camera_ok, create=True),
+        patch.object(ha_components, "media_source", fake_ms, create=True),
+    ):
+        b64_live = await coordinator._async_extract_camera_media("camera.voordeur")
+    assert b64_live is not None
+
+    # Camera Reflex Stap 2: Entity Picture Proxy (>8KB)
+    hass.states.async_set("camera.deurbel", "idle", {"entity_picture": "/api/camera_proxy/camera.deurbel"})
+    fake_resp = AsyncMock()
+    fake_resp.status = 200
+    fake_resp.read = AsyncMock(return_value=b"y" * 9000)
+    cm = AsyncMock()
+    cm.__aenter__.return_value = fake_resp
+    cm.__aexit__.return_value = False
+    fake_session = SimpleNamespace(get=lambda *a, **kw: cm)
+    fake_camera_fail = SimpleNamespace(async_get_image=AsyncMock(side_effect=RuntimeError("sleep")))
+
+    with (
+        patch.dict(
+            sys.modules,
+            {
+                "homeassistant.components.camera": fake_camera_fail,
+                "homeassistant.components.media_source": fake_ms,
+            },
+        ),
+        patch.object(ha_components, "camera", fake_camera_fail, create=True),
+        patch.object(ha_components, "media_source", fake_ms, create=True),
+        patch("homeassistant.helpers.aiohttp_client.async_get_clientsession", return_value=fake_session),
+    ):
+        b64_proxy = await coordinator._async_extract_camera_media("camera.deurbel")
+    assert b64_proxy is not None
+
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_proactive_start_and_main_logic_recovery_and_learning(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Test proactive start, missing_config_cache retry, MPD reset en licentie-events."""
+    coordinator = await _setup_aion(
+        hass,
+        mock_config_entry,
+        options={
+            "minutes_per_degree": 90.0,
+            "area_wk": {"lookup_prefix": "woonkamer", "current_temp_sensor": "sensor.wk_temp"},
+        },
+    )
+    hass.states.async_set("sensor.wk_temp", "17.5")
+    past_start = (dt_util.now() - timedelta(minutes=2)).strftime("%H:%M:%S")
+    mock_api_client.trigger_proactive_start = AsyncMock(
+        return_value={"calculated_start_time": past_start, "worst_zone": "woonkamer"}
+    )
+
+    mock_api_client.trigger_main_logic = AsyncMock(
+        side_effect=[
+            {"error": "missing_config_cache"},
+            {
+                "scenario": "Voorverwarming",
+                "actions": [],
+                "license_info": {"has_security": False, "has_ai": True},
+                "learning_result": {
+                    "old_mpd": 90.0,
+                    "new_mpd": 95.0,
+                    "timestamp": "2026-12-09T06:00:00",
+                    "feedback_message": "Bijgeleerd",
+                },
+            },
+        ]
+    )
+
+    real_sleep = asyncio.sleep
+    with patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)):
+        await coordinator.async_check_proactive_start()
+        await hass.async_block_till_done()
+
+    # MPD zat op 90 en nieuwe waarde >= 90 -> gereset naar 30.0
+    assert mock_config_entry.options["minutes_per_degree"] == 30.0
+    assert coordinator._boost_window is None
+    assert mock_api_client.trigger_main_logic.call_count == 2
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)    
