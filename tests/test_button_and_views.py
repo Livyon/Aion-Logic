@@ -192,7 +192,8 @@ async def test_button_error_and_missing_dirs_plus_diagnose_cloud_states(
             checks = {c["name"]: c["value"] for c in json.loads(resp.text)["checks"]}
             assert checks["Remote Toegang"] == expected
     finally:
-        hass.config.components.discard("cloud")
+        if "cloud" in hass.config.components:
+            hass.config.components.remove("cloud")
         hass.data.pop("cloud", None)
 
     await hass.config_entries.async_unload(mock_config_entry.entry_id)
