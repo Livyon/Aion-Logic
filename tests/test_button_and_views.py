@@ -1,0 +1,144 @@
+"""Tests voor button.py en de HTTP API views (SimulationView & DiagnoseView)."""
+import asyncio
+import json
+import os
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
+from pytest_homeassistant.common import async_mock_service
+
+from custom_components.aion_logic import AionLogicDiagnoseView, AionLogicSimulationView
+from custom_components.aion_logic.const import DOMAIN
+
+
+async def _setup_aion(hass: HomeAssistant, entry, options: dict | None = None):
+    if not hass.config_entries.async_get_entry(entry.entry_id):
+        entry.add_to_hass(hass)
+    if options:
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, **options}
+        )
+    real_sleep = asyncio.sleep
+    with (
+        patch("custom_components.aion_logic.add_extra_js_url"),
+        patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    return hass.data[DOMAIN][entry.entry_id]
+
+
+async def test_dashboard_install_button_creates_and_overwrites_file(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Test dashboard-installer knop (nieuw, overschrijven en foutpad)."""
+    await _setup_aion(hass, mock_config_entry)
+    ent_reg = er.async_get(hass)
+    btn_id = ent_reg.async_get_entity_id(
+        "button", DOMAIN, f"{mock_config_entry.entry_id}_install_dashboard"
+    )
+    assert btn_id is not None
+
+    notif_calls = async_mock_service(hass, "persistent_notification", "create")
+
+    # Eerste installatie
+    await hass.services.async_call("button", "press", {"entity_id": btn_id}, blocking=True)
+    dest_file = os.path.join(
+        hass.config.path(), "custom_components", DOMAIN, "www", "aion_logic-dashboard-code.txt"
+    )
+    assert os.path.exists(dest_file)
+    assert "aion_logic_install_dashboard" in notif_calls[0].data["notification_id"]
+
+    # Tweede installatie triggert overschrijf-waarschuwing
+    await hass.services.async_call("button", "press", {"entity_id": btn_id}, blocking=True)
+    assert "overschreven" in notif_calls[1].data["message"]
+
+    # Lege Cloud YAML triggert foutmelding
+    mock_api_client.build_dashboard = AsyncMock(return_value={"dashboard_yaml": ""})
+    await hass.services.async_call("button", "press", {"entity_id": btn_id}, blocking=True)
+    assert notif_calls[2].data["notification_id"] == "aion_logic_install_error"
+
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_theme_install_and_simulation_buttons(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Test thema-installer knop en simulatieknoppen."""
+    await _setup_aion(hass, mock_config_entry)
+    ent_reg = er.async_get(hass)
+    theme_btn = ent_reg.async_get_entity_id(
+        "button", DOMAIN, f"{mock_config_entry.entry_id}_install_theme"
+    )
+    sim_btn = ent_reg.async_get_entity_id(
+        "button", DOMAIN, f"{mock_config_entry.entry_id}_sim_fire"
+    )
+    assert theme_btn and sim_btn
+
+    reload_calls = async_mock_service(hass, "frontend", "reload_themes")
+    notif_calls = async_mock_service(hass, "persistent_notification", "create")
+
+    await hass.services.async_call("button", "press", {"entity_id": theme_btn}, blocking=True)
+    await hass.services.async_call("button", "press", {"entity_id": theme_btn}, blocking=True)
+    assert len(reload_calls) == 2
+    assert "overschreven" in notif_calls[1].data["message"]
+
+    real_sleep = asyncio.sleep
+    mock_api_client.trigger_main_logic.reset_mock()
+    with patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)):
+        await hass.services.async_call("button", "press", {"entity_id": sim_btn}, blocking=True)
+        await hass.async_block_till_done()
+
+    called_payload = mock_api_client.trigger_main_logic.call_args[0][0]
+    assert called_payload["simulation"] == "fire"
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_simulation_and_diagnose_http_views(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Test AionLogicSimulationView (200 & 500) en AionLogicDiagnoseView."""
+    coordinator = await _setup_aion(
+        hass,
+        mock_config_entry,
+        options={
+            "weather_entity": "weather.home",
+            "person_entities": ["person.kyle"],
+            "travel_time_sensor": "sensor.reistijd_werk",
+        },
+    )
+    hass.states.async_set("weather.home", "sunny")
+    hass.states.async_set("sensor.reistijd_werk", "unavailable")
+
+    sim_view = AionLogicSimulationView(coordinator)
+    ok_req = SimpleNamespace(
+        json=AsyncMock(
+            return_value={
+                "simulation": "live_comms_test",
+                "sensors": {"outdoor_temp": -5.0},
+                "context_overlay": {"trigger_entity_id": "binary_sensor.raam_voor"},
+            }
+        )
+    )
+    resp = await sim_view.post(ok_req)
+    assert resp.status == 200
+    body = json.loads(resp.text)
+    assert body["success"] is True
+
+    bad_req = SimpleNamespace(json=AsyncMock(side_effect=ValueError("invalid json")))
+    err_resp = await sim_view.post(bad_req)
+    assert err_resp.status == 500
+
+    diag_view = AionLogicDiagnoseView(coordinator)
+    diag_resp = await diag_view.get(None)
+    assert diag_resp.status == 200
+    report = json.loads(diag_resp.text)
+    assert report["status"] == "issue"
+    check_names = {c["name"] for c in report["checks"]}
+    assert "Licentie Code" in check_names
+    assert "Aion Cloud Link" in check_names
+    assert "Remote Toegang" in check_names
+
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
