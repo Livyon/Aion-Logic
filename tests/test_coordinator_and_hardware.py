@@ -7,10 +7,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import homeassistant.components as ha_components
-from homeassistant.core import HomeAssistant
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+from homeassistant.core import CoreState, HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant.common import async_mock_service
+from pytest_homeassistant.common import async_fire_time_changed, async_mock_service
 
 from custom_components.aion_logic.api import ApiConnectionError, ApiTimeoutError
 from custom_components.aion_logic.const import (
@@ -875,5 +876,174 @@ async def test_listeners_proactive_interval_shadow_and_retry(
     ):
         await coordinator.async_trigger_main_logic()
     mock_retry_later.assert_called_once()
+
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_coordinator_additional_paths_for_high_coverage(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Dekt resterende orchestratiepaden in __init__.py (startup, timers, climate, shadow, fallback)."""
+    real_sleep = asyncio.sleep
+
+    # 1. CoreState.not_running opstartpad -> EVENT_HOMEASSISTANT_STARTED
+    mock_config_entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(
+        mock_config_entry,
+        options={
+            **mock_config_entry.options,
+            "systeem_keuze_direct": "Ambisense/MyPyllant",
+            "fallback_temp": 20.5,
+            CONF_GUARD_MODE: GUARD_MODE_DISABLED,
+            "area_bad": {
+                "zone_name": "Badkamer",
+                "climate_entities": ["climate.bad"],
+                "motion_sensors": ["binary_sensor.bad_pir"],
+                "motion_lights": ["switch.bad_lamp"],
+                "motion_auto_on": True,
+                "motion_only_when_dark": False,
+                "motion_timer": 1,
+                "window_sensors": ["binary_sensor.bad_trilling", "binary_sensor.bad_raam"],
+            },
+        },
+    )
+    orig_state = hass.state
+    hass.state = CoreState.not_running
+    try:
+        with (
+            patch("custom_components.aion_logic.add_extra_js_url"),
+            patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)),
+        ):
+            assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+            hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
+            await hass.async_block_till_done()
+    finally:
+        hass.state = orig_state
+
+    coordinator = hass.data[DOMAIN][mock_config_entry.entry_id]
+
+    # 2. async_options_updated listener
+    with patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)):
+        hass.config_entries.async_update_entry(
+            mock_config_entry, options={**mock_config_entry.options, "ls_night_on_brightness": 15}
+        )
+        await hass.async_block_till_done()
+
+    # 3. Motion off + timer callback, switch-lamp en nacht-helderheid
+    hass.states.async_set("sensor.aion_logic_scenario", "Nacht", {"raw_scenario": "nacht"})
+    hass.states.async_set("switch.bad_lamp", "off")
+    ha_on = async_mock_service(hass, "homeassistant", "turn_on")
+    ha_off = async_mock_service(hass, "homeassistant", "turn_off")
+
+    await coordinator.async_handle_motion_trigger(
+        SimpleNamespace(data={"entity_id": "binary_sensor.bad_pir", "new_state": SimpleNamespace(state="on")})
+    )
+    assert len(ha_on) >= 1
+    hass.states.async_set("binary_sensor.bad_pir", "off")
+    await coordinator.async_handle_motion_trigger(
+        SimpleNamespace(data={"entity_id": "binary_sensor.bad_pir", "new_state": SimpleNamespace(state="off")})
+    )
+    assert coordinator._motion_timers.get("area_bad") is not None
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=2))
+    await hass.async_block_till_done()
+    assert len(ha_off) >= 1
+
+    # 4. Climate trigger filters (unavailable en eerste current_temperature worden genegeerd)
+    mock_api_client.trigger_main_logic.reset_mock()
+    hass.states.async_set("climate.bad", "unavailable")
+    hass.states.async_set("climate.bad", "heat", {"temperature": 20.0})
+    hass.states.async_set("climate.bad", "heat", {"temperature": 20.0, "current_temperature": 19.0})
+    await hass.async_block_till_done()
+    mock_api_client.trigger_main_logic.assert_not_called()
+
+    # 5. Trillingssensor slaat 40s raam-stabilisatie over; normaal raam vuurt na 40s
+    hass.states.async_set("binary_sensor.bad_trilling", "on", {"device_class": "vibration"})
+    hass.states.async_set("binary_sensor.bad_raam", "on", {"device_class": "window"})
+    with patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)):
+        await coordinator.async_trigger_main_logic(
+            SimpleNamespace(data={"entity_id": "binary_sensor.bad_trilling", "new_state": SimpleNamespace(state="on")})
+        )
+        assert "binary_sensor.bad_trilling" not in coordinator._window_timers
+
+        await coordinator.async_trigger_main_logic(
+            SimpleNamespace(data={"entity_id": "binary_sensor.bad_raam", "new_state": SimpleNamespace(state="on")})
+        )
+        assert "binary_sensor.bad_raam" in coordinator._window_timers
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=45))
+        await hass.async_block_till_done()
+
+    # 6. verify_departure timer uitvoeren met actief boost_window
+    coordinator._boost_window = {"start": dt_util.now(), "end": dt_util.now() + timedelta(hours=1)}
+    hass.states.async_set("person.kyle", "not_home")
+    with patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)):
+        await coordinator.async_handle_person_state_trigger(
+            SimpleNamespace(
+                data={
+                    "entity_id": "person.kyle",
+                    "old_state": SimpleNamespace(state="home", attributes={}),
+                    "new_state": SimpleNamespace(state="not_home", attributes={}),
+                }
+            )
+        )
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=310))
+        await hass.async_block_till_done()
+    assert coordinator._boost_window is None
+
+    # 7. Proactive start ("Already warm enough" & >300s) + async_check_interval overdag
+    await coordinator.async_check_interval(dt_util.now().replace(hour=14, minute=0, second=0))
+    mock_api_client.trigger_proactive_start = AsyncMock(
+        return_value={"calculated_start_time": "05:00:00", "info": "Already warm enough."}
+    )
+    await coordinator.async_check_proactive_start()
+    far_start = (dt_util.now() + timedelta(minutes=25)).strftime("%H:%M:%S")
+    mock_api_client.trigger_proactive_start = AsyncMock(
+        return_value={"calculated_start_time": far_start, "worst_zone": "woonkamer"}
+    )
+    await coordinator.async_check_proactive_start()
+
+    # 8. Shadow logic live_comms_test + state_overlay & Ambisense/MyPyllant emergency fallback
+    mock_api_client.trigger_main_logic = AsyncMock(
+        return_value={"scenario": "Alarm", "actions": [{"service": "notify.test", "data": {"message": "Hi"}}]}
+    )
+    notify_test = async_mock_service(hass, "notify", "test")
+    shadow_res = await coordinator.async_run_shadow_logic(
+        {"simulation": "live_comms_test", "state_overlay": {"test": True}}
+    )
+    assert shadow_res["success"] is True
+    assert len(notify_test) == 1
+
+    clim_mode = async_mock_service(hass, "climate", "set_hvac_mode")
+    mypyllant_sp = async_mock_service(hass, "mypyllant", "set_manual_mode_setpoint")
+    await coordinator._activate_emergency_fallback()
+    assert clim_mode[-1].data["hvac_mode"] == "heat_cool"
+    assert mypyllant_sp[-1].data["temperature"] == 20.5
+
+    # 9. Lokaal .mp4 via ffmpeg (succes & fail)
+    media_dir = hass.config.path("media")
+    os.makedirs(media_dir, exist_ok=True)
+    with open(os.path.join(media_dir, "clip.mp4"), "wb") as f:
+        f.write(b"mp4")
+    doorbell = er.async_get(hass).async_get_or_create(
+        "camera", "nest", "db_mp4", suggested_object_id="deurbel_mp4", original_name="Deurbel"
+    )
+    fake_cam = SimpleNamespace(async_get_image=AsyncMock(side_effect=RuntimeError("sleep")))
+    root_f = SimpleNamespace(children=[SimpleNamespace(media_content_id="media-source://nest", title="Nest")])
+    cam_f = SimpleNamespace(children=[SimpleNamespace(media_content_id="media-source://nest/deurbel_mp4", title="deurbel_mp4", can_expand=True)])
+    ev_f = SimpleNamespace(children=[SimpleNamespace(media_content_id="media-source://nest/e1", title="clip@2026.mp4")])
+
+    async def _browse(_h, cid):
+        return root_f if cid is None else (cam_f if cid == "media-source://nest" else ev_f)
+
+    fake_ms = SimpleNamespace(
+        async_browse_media=_browse,
+        async_resolve_media=AsyncMock(return_value=SimpleNamespace(url="/media/clip.mp4")),
+    )
+    with (
+        patch.dict(sys.modules, {"homeassistant.components.camera": fake_cam, "homeassistant.components.media_source": fake_ms}),
+        patch.object(ha_components, "camera", fake_cam, create=True),
+        patch.object(ha_components, "media_source", fake_ms, create=True),
+        patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout=b"frame")),
+    ):
+        assert await coordinator._async_extract_camera_media(doorbell.entity_id) is not None
 
     await hass.config_entries.async_unload(mock_config_entry.entry_id)
