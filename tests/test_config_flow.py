@@ -319,7 +319,16 @@ async def test_config_flow_edge_cases_and_remaining_steps(
         err_res = await hass.config_entries.flow.async_configure(
             result["flow_id"], user_input={CONF_ACTIVATION_CODE: "KEY"}
         )
-        assert err_res["errors"] == {"base": "unknown"}
+        assert err_res["errors"] == {"base": "invalid_auth"}
+
+        with patch(
+            "custom_components.aion_logic.config_flow.validate_input",
+            side_effect=RuntimeError("unexpected"),
+        ):
+            unk_res = await hass.config_entries.flow.async_configure(
+                err_res["flow_id"], user_input={CONF_ACTIVATION_CODE: "KEY"}
+            )
+            assert unk_res["errors"] == {"base": "unknown"}
 
         # Validatie warning pad als validate_connection != valid
         instance.activate_license = AsyncMock(return_value={"valid": True})
@@ -359,7 +368,8 @@ async def test_config_flow_edge_cases_and_remaining_steps(
             )
             assert vo["step_id"] == "virtual_operator"
     finally:
-        hass.config.components.discard("cloud")
+        if "cloud" in hass.config.components:
+            hass.config.components.remove("cloud")
         hass.data.pop("cloud", None)
         hass.config.country = "BE"
         hass.config.language = "nl"
