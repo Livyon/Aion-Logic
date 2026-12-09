@@ -9,6 +9,14 @@ from homeassistant.helpers import area_registry as ar, entity_registry as er
 from custom_components.aion_logic.api import ApiAuthError, ApiConnectionError
 from custom_components.aion_logic.const import (
     CONF_ACTIVATION_CODE,
+    CONF_CENTRAL_VENT,
+    CONF_DRIVER_1_NAME,
+    CONF_DRIVER_1_NOTIFY,
+    CONF_DRIVER_1_SENSOR,
+    CONF_DRIVER_2_NAME,
+    CONF_DRIVER_2_NOTIFY,
+    CONF_DRIVER_2_SENSOR,
+    CONF_ENERGY_SENSOR,
     CONF_EMERGENCY_CONTACTS,
     CONF_ENABLE_HUMIDITY,
     CONF_ENABLE_NIGHT_VENT,
@@ -190,7 +198,11 @@ async def test_options_flow_all_configuration_steps(
     step = await _open_step("air_quality")
     res = await hass.config_entries.options.async_configure(
         step["flow_id"],
-        {CONF_ENABLE_NIGHT_VENT: True, CONF_ENABLE_HUMIDITY: True},
+        {
+            CONF_ENABLE_NIGHT_VENT: True,
+            CONF_CENTRAL_VENT: "fan.wtw_unit",
+            CONF_ENABLE_HUMIDITY: True,
+        },
     )
     assert res["step_id"] == "init"
 
@@ -212,14 +224,27 @@ async def test_options_flow_all_configuration_steps(
     # 9. Drivers
     step = await _open_step("drivers")
     res = await hass.config_entries.options.async_configure(
-        step["flow_id"], {"driver_1_name": "Kyle"}
+        step["flow_id"],
+        {
+            CONF_DRIVER_1_NAME: "Kyle",
+            CONF_DRIVER_1_SENSOR: "sensor.auto_1",
+            CONF_DRIVER_1_NOTIFY: "notify.mobile_app_kyle",
+            CONF_DRIVER_2_NAME: "Partner",
+            CONF_DRIVER_2_SENSOR: "sensor.auto_2",
+            CONF_DRIVER_2_NOTIFY: "notify.mobile_app_partner",
+        },
     )
     assert res["step_id"] == "init"
 
     # 10. Energy
     step = await _open_step("energy")
     res = await hass.config_entries.options.async_configure(
-        step["flow_id"], {"solar_kwp": 4.2, "solar_orientation": "zuid"}
+        step["flow_id"],
+        {
+            "solar_kwp": 4.2,
+            "solar_orientation": "zuid",
+            CONF_ENERGY_SENSOR: "sensor.energie_prijs",
+        },
     )
     assert res["step_id"] == "init"
     assert mock_config_entry.options["solar_kwp"] == 4.2
