@@ -3,6 +3,7 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from homeassistant.components import camera, media_source
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from pytest_homeassistant.common import async_mock_service
@@ -20,19 +21,19 @@ from custom_components.aion_logic.const import (
 )
 
 
-async def _fast_sleep(_delay, *_args, **_kwargs):
-    """Yield naar event loop zonder echte wachttijd in tests."""
-    return await asyncio.sleep(0)
-
-
 async def _setup_aion(hass: HomeAssistant, entry, options: dict | None = None):
     """Helper om Aion Logic schoon op te zetten met gemockte frontend-registratie."""
-    entry.add_to_hass(hass)
+    if not hass.config_entries.async_get_entry(entry.entry_id):
+        entry.add_to_hass(hass)
     if options:
         hass.config_entries.async_update_entry(
             entry, options={**entry.options, **options}
         )    
-    with patch("custom_components.aion_logic.add_extra_js_url"):
+    real_sleep = asyncio.sleep
+    with (
+        patch("custom_components.aion_logic.add_extra_js_url"),
+        patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)),
+    ):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
     return hass.data[DOMAIN][entry.entry_id]
@@ -95,8 +96,8 @@ async def test_cloud_api_nest_camera_fail_fast(
     )
 
     with (
-        patch("homeassistant.components.camera.async_get_image", side_effect=RuntimeError("sleep")),
-        patch("homeassistant.components.media_source.async_browse_media") as mock_browse,
+        patch.object(camera, "async_get_image", side_effect=RuntimeError("sleep")),
+        patch.object(media_source, "async_browse_media") as mock_browse,
     ):
         result = await coordinator._async_extract_camera_media(nest_cam.entity_id)
 
@@ -109,6 +110,22 @@ async def test_local_zigbee_spam_filter_and_zha_event(
     hass: HomeAssistant, mock_config_entry, mock_api_client
 ):
     """Hardware-Agnostische check (Lokaal/Zigbee): Spam-filter en stateless zha_event."""
+    mock_config_entry.add_to_hass(hass)
+    dev_reg = dr.async_get(hass)
+    device = dev_reg.async_get_or_create(
+        config_entry_id=mock_config_entry.entry_id,
+        identifiers={("zha", "00:11:22:33:44:55")},
+    )
+    ent_reg = er.async_get(hass)
+    ent_reg.async_get_or_create(
+        "binary_sensor",
+        "zha",
+        "hal_motion_uid",
+        suggested_object_id="hal_motion",
+        device_id=device.id,
+    )
+    hass.states.async_set("binary_sensor.hal_motion", "off")
+    
     coordinator = await _setup_aion(
         hass,
         mock_config_entry,
@@ -125,23 +142,7 @@ async def test_local_zigbee_spam_filter_and_zha_event(
             },
         },
     )
-
-    # Registreer Zigbee apparaat en sensor voor zha_event routing
-    dev_reg = dr.async_get(hass)
-    device = dev_reg.async_get_or_create(
-        config_entry_id=mock_config_entry.entry_id,
-        identifiers={("zha", "00:11:22:33:44:55")},
-    )
-    ent_reg = er.async_get(hass)
-    ent_reg.async_get_or_create(
-        "binary_sensor",
-        "zha",
-        "hal_motion_uid",
-        suggested_object_id="hal_motion",
-        device_id=device.id,
-    )
-    await coordinator.setup_listeners()    
-    hass.states.async_set("binary_sensor.hal_motion", "off")
+    assert coordinator is not None
 
     light_on_calls = async_mock_service(hass, "light", "turn_on")
 
