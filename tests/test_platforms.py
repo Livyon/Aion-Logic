@@ -4,14 +4,19 @@ from datetime import timedelta
 from unittest.mock import patch
 
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import area_registry as ar, entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import async_fire_time_changed
 
 from custom_components.aion_logic.const import (
+    CONF_ALARM_PANEL,
     CONF_FAMILY_CALENDAR,
+    CONF_GUARD_MODE,
     CONF_SMOKE_SENSORS,
     DOMAIN,
+    GUARD_MODE_AUTONOMOUS,
+    GUARD_MODE_DISABLED,
+    GUARD_MODE_MANUAL,
 )
 
 
@@ -140,9 +145,10 @@ async def test_ble_tag_tracker_rssi_and_180s_stale_timeout(
         mock_config_entry,
         options={"presence_sensors": ["sensor.ble_sleutel_rssi"]},
     )
-    trackers = hass.states.async_all("device_tracker")
-    assert len(trackers) == 1
-    tracker_id = trackers[0].entity_id
+    ent_reg = er.async_get(hass)
+    tracker_id = ent_reg.async_get_entity_id(
+        "device_tracker", DOMAIN, f"{mock_config_entry.entry_id}_sensor.ble_sleutel_rssi_tracker"
+    )
     assert tracker_id is not None
     assert hass.states.get(tracker_id).state == "not_home"
 
@@ -156,6 +162,11 @@ async def test_ble_tag_tracker_rssi_and_180s_stale_timeout(
     await hass.async_block_till_done()
     assert hass.states.get(tracker_id).state == "home"
 
+    # Unavailable wordt genegeerd tijdens geldige 180s window
+    hass.states.async_set("sensor.ble_sleutel_rssi", "unavailable")
+    await hass.async_block_till_done()
+    assert hass.states.get(tracker_id).state == "home"
+    
     # Na 185s zonder update valt tracker terug op not_home
     future_time = dt_util.utcnow() + timedelta(seconds=185)
     with patch("homeassistant.util.dt.utcnow", return_value=future_time):
@@ -163,6 +174,13 @@ async def test_ble_tag_tracker_rssi_and_180s_stale_timeout(
         await hass.async_block_till_done()
     assert hass.states.get(tracker_id).state == "not_home"
 
+    # Expliciete 'off' zet tracker direct uit
+    hass.states.async_set("sensor.ble_sleutel_rssi", "-70")
+    await hass.async_block_till_done()
+    hass.states.async_set("sensor.ble_sleutel_rssi", "off")
+    await hass.async_block_till_done()
+    assert hass.states.get(tracker_id).state == "not_home"
+    
     await hass.config_entries.async_unload(mock_config_entry.entry_id)
 
 
@@ -208,3 +226,142 @@ async def test_proxy_calendar_merges_events(
         )
     assert [e["summary"] for e in events[cal_id]["events"]] == ["Tandarts", "Meeting"]
     await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_learning_sensor_and_guardian_modes(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Test Brain keepalive/comfort/resultaten en Guardian manual/night-only/alarm."""
+    hass.states.async_set("person.kyle", "not_home")
+    hass.states.async_set("sun.sun", "above_horizon", {"elevation": 20.0})
+    await _setup_aion(
+        hass,
+        mock_config_entry,
+        options={
+            CONF_GUARD_MODE: GUARD_MODE_AUTONOMOUS,
+            "guard_autonomous_night_only": True,
+            CONF_ALARM_PANEL: "alarm_control_panel.huis",
+        },
+    )
+    ent_reg = er.async_get(hass)
+    brain_id = ent_reg.async_get_entity_id(
+        "sensor", DOMAIN, f"{mock_config_entry.entry_id}_learning_status"
+    )
+    guardian_id = ent_reg.async_get_entity_id(
+        "sensor", DOMAIN, f"{mock_config_entry.entry_id}_guardian_status"
+    )
+    assert brain_id and guardian_id
+    assert hass.states.get(guardian_id).state == "Rust (Night-Only)"
+
+    # Extern alarm triggered -> GEVAAR
+    hass.states.async_set("alarm_control_panel.huis", "triggered")
+    await hass.async_block_till_done()
+    assert hass.states.get(guardian_id).state == "GEVAAR"
+
+    # Brain updates: Comfort -> Keepalive -> Geoptimaliseerd
+    hass.bus.async_fire(
+        "aion_logic_learning_update",
+        {"feedback_message": "Aion Comfort (AI Uitgeschakeld)", "new_mpd": 30.0, "timestamp": "2026-12-09T06:00:00"},
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get(brain_id).state == "Aion Comfort"
+
+    hass.bus.async_fire(
+        "aion_logic_learning_update",
+        {"status": "active_keepalive", "new_mpd": 32.0, "timestamp": "2026-12-09T06:05:00"},
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get(brain_id).state == "In Afwachting"
+
+    hass.bus.async_fire(
+        "aion_logic_learning_update",
+        {"feedback_message": "Klaar", "new_mpd": 28.0, "timestamp": "2026-12-09T06:15:00"},
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get(brain_id).state == "Geoptimaliseerd (06:15)"
+
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+    # Check Manual en Disabled modes
+    await _setup_aion(
+        hass, mock_config_entry, options={CONF_GUARD_MODE: GUARD_MODE_MANUAL}
+    )
+    assert hass.states.get(guardian_id).state == "Stand-by"
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+    await _setup_aion(
+        hass, mock_config_entry, options={CONF_GUARD_MODE: GUARD_MODE_DISABLED}
+    )
+    assert hass.states.get(guardian_id).state == "Uitgeschakeld"
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_pause_switch_manual_off_and_area_discovery_binary_sensor(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Test handmatig uitschakelen van Guard Pauze en Area Registry in binary_sensor."""
+    area_reg = ar.async_get(hass)
+    area = area_reg.async_create("Bijkeuken")
+    ent_reg = er.async_get(hass)
+    lamp = ent_reg.async_get_or_create(
+        "light", "test", "bijkeuken_lamp_uid", suggested_object_id="bijkeuken_lamp"
+    )
+    ent_reg.async_update_entity(lamp.entity_id, area_id=area.id)
+    hass.states.async_set(lamp.entity_id, "on")
+
+    await _setup_aion(
+        hass,
+        mock_config_entry,
+        options={f"area_{area.id}": {"zone_name": "Bijkeuken"}},
+    )
+    pause_id = ent_reg.async_get_entity_id(
+        "switch", DOMAIN, f"{mock_config_entry.entry_id}_guard_pause"
+    )
+    active_id = ent_reg.async_get_entity_id(
+        "binary_sensor", DOMAIN, f"{mock_config_entry.entry_id}_active_{area.id}"
+    )
+    assert hass.states.get(active_id).state == "on"
+
+    await hass.services.async_call("switch", "turn_on", {"entity_id": pause_id}, blocking=True)
+    await hass.services.async_call("switch", "turn_off", {"entity_id": pause_id}, blocking=True)
+    assert hass.states.get(pause_id).state == "off"
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_proxy_calendar_all_day_and_error_handling(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Test hele-dag events (YYYY-MM-DD) en fouttolerantie in AionLogicProxyCalendar."""
+    await _setup_aion(
+        hass,
+        mock_config_entry,
+        options={CONF_FAMILY_CALENDAR: ["calendar.feestdagen", "calendar.kapot"]},
+    )
+    ent_reg = er.async_get(hass)
+    cal_id = ent_reg.async_get_entity_id(
+        "calendar", DOMAIN, f"{mock_config_entry.entry_id}_family_calendar_proxy"
+    )
+    now = dt_util.now()
+    service_reg_cls = type(hass.services)
+    orig_async_call = service_reg_cls.async_call
+
+    async def _wrapped(self, domain, service, service_data=None, *args, **kwargs):
+        if domain == "calendar" and service == "get_events" and service_data:
+            target = service_data.get("entity_id")
+            if target == "calendar.feestdagen":
+                return {"calendar.feestdagen": {"events": [{"summary": "Vrije dag", "start": "2026-12-25", "end": "2026-12-26"}]}}
+            if target == "calendar.kapot":
+                raise RuntimeError("calendar offline")
+        return await orig_async_call(self, domain, service, service_data, *args, **kwargs)
+
+    with patch.object(service_reg_cls, "async_call", _wrapped):
+        res = await hass.services.async_call(
+            "calendar",
+            "get_events",
+            {"entity_id": cal_id, "start_date_time": now.isoformat(), "end_date_time": (now + timedelta(days=30)).isoformat()},
+            blocking=True,
+            return_response=True,
+        )
+    assert len(res[cal_id]["events"]) == 1
+    assert res[cal_id]["events"][0]["summary"] == "Vrije dag"
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)    
