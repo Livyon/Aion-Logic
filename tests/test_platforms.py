@@ -1,4 +1,5 @@
 """Tests voor de Aion Logic platformen (sensor, switch, binary_sensor, device_tracker, calendar)."""
+import asyncio
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -15,12 +16,17 @@ from custom_components.aion_logic.const import (
 
 
 async def _setup_aion(hass: HomeAssistant, entry, options: dict | None = None):
-    entry.add_to_hass(hass)
+    if not hass.config_entries.async_get_entry(entry.entry_id):
+        entry.add_to_hass(hass)
     if options:
         hass.config_entries.async_update_entry(
             entry, options={**entry.options, **options}
         )    
-    with patch("custom_components.aion_logic.add_extra_js_url"):
+    real_sleep = asyncio.sleep
+    with (
+        patch("custom_components.aion_logic.add_extra_js_url"),
+        patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)),
+    ):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
@@ -35,17 +41,26 @@ async def test_sensors_scenario_and_guardian_license_lock(
         options={CONF_SMOKE_SENSORS: ["binary_sensor.rook_hal"]},
     )
 
+    ent_reg = er.async_get(hass)
+    scenario_id = ent_reg.async_get_entity_id(
+        "sensor", DOMAIN, f"{mock_config_entry.entry_id}_current_scenario"
+    )
+    bg_id = ent_reg.async_get_entity_id(
+        "sensor", DOMAIN, f"{mock_config_entry.entry_id}_background_url"
+    )
+    guardian_id = ent_reg.async_get_entity_id(
+        "sensor", DOMAIN, f"{mock_config_entry.entry_id}_guardian_status"
+    )
+    assert scenario_id and bg_id and guardian_id
+    
     hass.bus.async_fire(
         "aion_logic_scenario_update",
         {"scenario": "Thuis - Avond", "raw_scenario": "Thuis - Avond"},
     )
     await hass.async_block_till_done()
 
-    assert hass.states.get("sensor.aion_logic_scenario").state == "Thuis - Avond"
-    assert (
-        hass.states.get("sensor.aion_logic_background_url").state
-        == f"/{DOMAIN}_assets/thuis-avond.jpg"
-    )
+    assert hass.states.get(scenario_id).state == "Thuis - Avond"
+    assert hass.states.get(bg_id).state == f"/{DOMAIN}_assets/thuis-avond.jpg"
 
     # Licentie lock naar Comfort
     hass.bus.async_fire(
@@ -53,19 +68,19 @@ async def test_sensors_scenario_and_guardian_license_lock(
         {"status": "disabled", "display_state": "Comfort (Geen Guard)"},
     )
     await hass.async_block_till_done()
-    assert hass.states.get("sensor.aion_guardian").state == "Comfort (Geen Guard)"
+    assert hass.states.get(guardian_id).state == "Comfort (Geen Guard)"
 
     # Unlock en rookmelder trigger
     hass.bus.async_fire("aion_logic_security_update", {"status": "active"})
     hass.states.async_set("binary_sensor.rook_hal", "on")
     await hass.async_block_till_done()
-    assert hass.states.get("sensor.aion_guardian").state == "GEVAAR"
+    assert hass.states.get(guardian_id).state == "GEVAAR"
 
     await hass.config_entries.async_unload(mock_config_entry.entry_id)
 
 
 async def test_pause_switch_auto_resets_after_15_minutes(
-    freezer, hass: HomeAssistant, mock_config_entry, mock_api_client
+    hass: HomeAssistant, mock_config_entry, mock_api_client
 ):
     """Test dat Aion Guard Pauze zichzelf na 15 minuten automatisch uitschakelt."""
     await _setup_aion(hass, mock_config_entry)
@@ -80,8 +95,7 @@ async def test_pause_switch_auto_resets_after_15_minutes(
     )
     assert hass.states.get(pause_id).state == "on"
 
-    freezer.tick(timedelta(minutes=15, seconds=1))
-    async_fire_time_changed(hass)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=15, seconds=1))
     await hass.async_block_till_done()
 
     assert hass.states.get(pause_id).state == "off"
@@ -118,7 +132,7 @@ async def test_binary_sensor_area_active(
 
 
 async def test_ble_tag_tracker_rssi_and_180s_stale_timeout(
-    freezer, hass: HomeAssistant, mock_config_entry, mock_api_client
+    hass: HomeAssistant, mock_config_entry, mock_api_client
 ):
     """Test BLE Tag RSSI-drempel (-125) en 180s stale timeout."""
     await _setup_aion(
@@ -143,8 +157,7 @@ async def test_ble_tag_tracker_rssi_and_180s_stale_timeout(
     assert hass.states.get(tracker_id).state == "home"
 
     # Na 185s zonder update valt tracker terug op not_home
-    freezer.tick(timedelta(seconds=185))
-    async_fire_time_changed(hass)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=185))
     await hass.async_block_till_done()
     assert hass.states.get(tracker_id).state == "not_home"
 
@@ -171,21 +184,24 @@ async def test_proxy_calendar_merges_events(
     t0 = (now + timedelta(hours=1)).isoformat()
     t0_end = (now + timedelta(hours=2)).isoformat()
 
-    async def _fake_get_events(call):
-        return {
-            "calendar.werk": {"events": [{"summary": "Meeting", "start": t1, "end": t2}]},
-            "calendar.prive": {"events": [{"summary": "Tandarts", "start": t0, "end": t0_end}]},
-        }
+    orig_async_call = hass.services.async_call
 
-    hass.services.async_register(
-        "calendar", "get_events", _fake_get_events, supports_response=True
-    )
-    events = await hass.services.async_call(
-        "calendar",
-        "get_events",
-        {"entity_id": cal_id, "start_date_time": now.isoformat(), "end_date_time": (now + timedelta(days=1)).isoformat()},
-        blocking=True,
-        return_response=True,
-    )
+    async def _wrapped_async_call(domain, service, service_data=None, *args, **kwargs):
+        if domain == "calendar" and service == "get_events" and service_data:
+            target = service_data.get("entity_id")
+            if target == "calendar.werk":
+                return {"calendar.werk": {"events": [{"summary": "Meeting", "start": t1, "end": t2}]}}
+            if target == "calendar.prive":
+                return {"calendar.prive": {"events": [{"summary": "Tandarts", "start": t0, "end": t0_end}]}}
+        return await orig_async_call(domain, service, service_data, *args, **kwargs)
+
+    with patch.object(hass.services, "async_call", side_effect=_wrapped_async_call):
+        events = await orig_async_call(
+            "calendar",
+            "get_events",
+            {"entity_id": cal_id, "start_date_time": now.isoformat(), "end_date_time": (now + timedelta(days=1)).isoformat()},
+            blocking=True,
+            return_response=True,
+        )
     assert [e["summary"] for e in events[cal_id]["events"]] == ["Tandarts", "Meeting"]
     await hass.config_entries.async_unload(mock_config_entry.entry_id)
