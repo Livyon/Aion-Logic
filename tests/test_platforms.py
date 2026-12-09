@@ -157,8 +157,10 @@ async def test_ble_tag_tracker_rssi_and_180s_stale_timeout(
     assert hass.states.get(tracker_id).state == "home"
 
     # Na 185s zonder update valt tracker terug op not_home
-    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=185))
-    await hass.async_block_till_done()
+    future_time = dt_util.utcnow() + timedelta(seconds=185)
+    with patch("homeassistant.util.dt.utcnow", return_value=future_time):
+        async_fire_time_changed(hass, future_time)
+        await hass.async_block_till_done()
     assert hass.states.get(tracker_id).state == "not_home"
 
     await hass.config_entries.async_unload(mock_config_entry.entry_id)
