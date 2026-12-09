@@ -279,7 +279,10 @@ async def test_learning_sensor_and_guardian_modes(
     )
     await hass.async_block_till_done()
     assert hass.states.get(brain_id).state == "Geoptimaliseerd (06:15)"
-
+    
+    # Reset extern alarm voordat Manual/Disabled modi worden getest
+    hass.states.async_set("alarm_control_panel.huis", "disarmed")
+    await hass.async_block_till_done()
     await hass.config_entries.async_unload(mock_config_entry.entry_id)
 
     # Check Manual en Disabled modes
