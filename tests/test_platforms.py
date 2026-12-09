@@ -513,11 +513,11 @@ async def test_guardian_all_branches_and_device_tracker_edge_cases(
     assert hass.states.get(guardian_id).state == "Gepauzeerd (15m)"
 
     # Fallback pad in _get_switch_state wanneer switch niet in entity_registry staat
+    await hass.services.async_call("switch", "turn_off", {"entity_id": pause_id}, blocking=True)    
     ent_reg.async_remove(pause_id)
-    hass.states.async_set("switch.fallback_guard_pause", "on")
+    hass.states.async_set("switch.aion_guard_fallback_guard_pause", "on")
     await hass.async_block_till_done()
     assert hass.states.get(guardian_id).state == "Gepauzeerd (15m)"    
-    await hass.services.async_call("switch", "turn_off", {"entity_id": pause_id}, blocking=True)
     await hass.config_entries.async_unload(mock_config_entry.entry_id)
 
     # Manual mode met master switch ON -> Bewaakt (Manueel)
