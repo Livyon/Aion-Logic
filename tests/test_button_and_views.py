@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import shutil
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -140,5 +141,58 @@ async def test_simulation_and_diagnose_http_views(
     assert "Licentie Code" in check_names
     assert "Aion Cloud Link" in check_names
     assert "Remote Toegang" in check_names
+
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_button_error_and_missing_dirs_plus_diagnose_cloud_states(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Test button foutpaden (ontbrekend thema, OSError) en DiagnoseView Nabu Casa staten."""
+    coordinator = await _setup_aion(hass, mock_config_entry)
+    ent_reg = er.async_get(hass)
+    dash_btn = ent_reg.async_get_entity_id(
+        "button", DOMAIN, f"{mock_config_entry.entry_id}_install_dashboard"
+    )
+    theme_btn = ent_reg.async_get_entity_id(
+        "button", DOMAIN, f"{mock_config_entry.entry_id}_install_theme"
+    )
+    notif_calls = async_mock_service(hass, "persistent_notification", "create")
+
+    # Verwijder doelmap zodat os.makedirs tak wordt geraakt, forceer daarna OSError bij open/copy
+    www_dir = os.path.join(hass.config.path(), "custom_components", DOMAIN, "www")
+    if os.path.exists(www_dir):
+        shutil.rmtree(www_dir)
+    await hass.services.async_call("button", "press", {"entity_id": dash_btn}, blocking=True)
+    assert os.path.exists(www_dir)
+
+    with patch("builtins.open", side_effect=OSError("disk full")):
+        await hass.services.async_call("button", "press", {"entity_id": dash_btn}, blocking=True)
+    assert notif_calls[-1].data["notification_id"] == "aion_logic_install_error"
+
+    with patch("custom_components.aion_logic.button.os.path.exists", return_value=False):
+        await hass.services.async_call("button", "press", {"entity_id": theme_btn}, blocking=True)
+    assert notif_calls[-1].data["notification_id"] == "aion_logic_install_error"
+
+    with patch("custom_components.aion_logic.button.shutil.copy2", side_effect=OSError("readonly")):
+        await hass.services.async_call("button", "press", {"entity_id": theme_btn}, blocking=True)
+    assert notif_calls[-1].data["notification_id"] == "aion_logic_install_error"
+
+    # DiagnoseView met cloud component in verschillende statussen
+    diag_view = AionLogicDiagnoseView(coordinator)
+    try:
+        hass.config.components.add("cloud")
+        for cloud_obj, expected in (
+            (SimpleNamespace(is_logged_in=True, is_connected=True), "Verbonden (Nabu Casa)"),
+            (SimpleNamespace(is_logged_in=True, is_connected=False), "Ingelogd (Niet verbonden)"),
+            (SimpleNamespace(is_logged_in=False, is_connected=False), "Aanwezig (Niet ingelogd)"),
+        ):
+            hass.data["cloud"] = cloud_obj
+            resp = await diag_view.get(None)
+            checks = {c["name"]: c["value"] for c in json.loads(resp.text)["checks"]}
+            assert checks["Remote Toegang"] == expected
+    finally:
+        hass.config.components.discard("cloud")
+        hass.data.pop("cloud", None)
 
     await hass.config_entries.async_unload(mock_config_entry.entry_id)
