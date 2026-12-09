@@ -51,6 +51,20 @@ async def test_activate_license_invalid_raises_auth_error():
     with pytest.raises(ApiAuthError):
         await client.activate_license()
 
+async def test_activate_license_network_and_timeout_raise_connection_error():
+    """Test ClientError en TimeoutError tijdens licentieactivatie."""
+    client_net = AionLogicApiClient(
+        "CODE-123", _mock_session(post_exc=aiohttp.ClientError("dns error"))
+    )
+    with pytest.raises(ApiConnectionError):
+        await client_net.activate_license()
+
+    client_timeout = AionLogicApiClient(
+        "CODE-123", _mock_session(post_exc=asyncio.TimeoutError())
+    )
+    with pytest.raises(ApiConnectionError):
+        await client_timeout.activate_license()
+
 
 async def test_activate_license_server_error_raises_connection_error():
     """Test HTTP 500 tijdens licentieactivatie."""
