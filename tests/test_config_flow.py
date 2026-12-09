@@ -4,11 +4,16 @@ from unittest.mock import AsyncMock, patch
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import area_registry as ar, entity_registry as er
 
 from custom_components.aion_logic.api import ApiAuthError, ApiConnectionError
 from custom_components.aion_logic.const import (
     CONF_ACTIVATION_CODE,
     CONF_EMERGENCY_CONTACTS,
+    CONF_ENABLE_HUMIDITY,
+    CONF_ENABLE_NIGHT_VENT,
+    CONF_GUARD_MODE,
+    CONF_SAFETY_NET_MODE,
     CONF_SECURITY_NOTIFY,
     DOMAIN,
 )
@@ -111,3 +116,118 @@ async def test_options_flow_virtual_operator_benelux_validation(
     assert ok_result["type"] is FlowResultType.MENU
     assert ok_result["step_id"] == "init"
     assert mock_config_entry.options[CONF_EMERGENCY_CONTACTS] == "+32470123456, +31612345678"
+
+
+async def test_options_flow_all_configuration_steps(
+    hass: HomeAssistant, mock_config_entry
+):
+    """Doorloopt alle OptionsFlow menu-stappen en area auto-discovery."""
+    mock_config_entry.add_to_hass(hass)
+    hass.states.async_set("sensor.aion_logic_brain", "Geoptimaliseerd (06:00)")
+    hass.states.async_set("sensor.aion_guardian", "Bewaakt (Afwezig)")
+
+    area_reg = ar.async_get(hass)
+    area = area_reg.async_create("Woonkamer")
+    ent_reg = er.async_get(hass)
+    clim = ent_reg.async_get_or_create(
+        "climate", "test", "wk_clim", suggested_object_id="woonkamer"
+    )
+    win = ent_reg.async_get_or_create(
+        "binary_sensor", "test", "wk_win", suggested_object_id="raam_wk"
+    )
+    ent_reg.async_update_entity(clim.entity_id, area_id=area.id)
+    ent_reg.async_update_entity(win.entity_id, area_id=area.id)
+
+    async def _open_step(step_id: str):
+        res = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+        assert res["type"] is FlowResultType.MENU
+        return await hass.config_entries.options.async_configure(
+            res["flow_id"], {"next_step_id": step_id}
+        )
+
+    # 1. General
+    step = await _open_step("general")
+    res = await hass.config_entries.options.async_configure(
+        step["flow_id"], {"person_entities": ["person.kyle"]}
+    )
+    assert res["step_id"] == "init"
+
+    # 2. Entities
+    step = await _open_step("entities")
+    res = await hass.config_entries.options.async_configure(
+        step["flow_id"], {"weather_entity": "weather.home", "home_wifi_ssid": "AionWiFi"}
+    )
+    assert res["step_id"] == "init"
+
+    # 3. Area Selection & Edit Area (Auto-Discovery)
+    step = await _open_step("area_selection")
+    edit = await hass.config_entries.options.async_configure(
+        step["flow_id"], {"selected_area": area.id}
+    )
+    assert edit["step_id"] == "edit_area"
+    saved_area = await hass.config_entries.options.async_configure(
+        edit["flow_id"], {"zone_name": "Woonkamer", "lookup_prefix": "woonkamer"}
+    )
+    assert saved_area["step_id"] == "area_selection"
+    assert f"area_{area.id}" in mock_config_entry.options
+
+    # 4. Setpoints submenu (woonkamer, badkamer, kantoor, berging, slaapkamer_1)
+    sp_menu = await _open_step("setpoints")
+    assert sp_menu["step_id"] == "setpoints"
+    for sp_step in ("sp_woonkamer", "sp_badkamer", "sp_kantoor", "sp_berging", "sp_sk1"):
+        sp_form = await hass.config_entries.options.async_configure(
+            sp_menu["flow_id"], {"next_step_id": sp_step}
+        )
+        sp_menu = await hass.config_entries.options.async_configure(sp_form["flow_id"], {})
+        assert sp_menu["step_id"] == "setpoints"
+
+    # 5. Lifestyle
+    step = await _open_step("lifestyle")
+    res = await hass.config_entries.options.async_configure(step["flow_id"], {})
+    assert res["step_id"] == "init"
+
+    # 6. Air quality
+    step = await _open_step("air_quality")
+    res = await hass.config_entries.options.async_configure(
+        step["flow_id"],
+        {CONF_ENABLE_NIGHT_VENT: True, CONF_ENABLE_HUMIDITY: True},
+    )
+    assert res["step_id"] == "init"
+
+    # 7. Safety
+    step = await _open_step("safety")
+    res = await hass.config_entries.options.async_configure(
+        step["flow_id"],
+        {CONF_GUARD_MODE: "autonomous", CONF_SAFETY_NET_MODE: "away_only"},
+    )
+    assert res["step_id"] == "init"
+
+    # 8. Wall panel
+    step = await _open_step("wall_panel")
+    res = await hass.config_entries.options.async_configure(
+        step["flow_id"], {"wall_panel_night_brightness": 15}
+    )
+    assert res["step_id"] == "init"
+
+    # 9. Drivers
+    step = await _open_step("drivers")
+    res = await hass.config_entries.options.async_configure(
+        step["flow_id"], {"driver_1_name": "Kyle"}
+    )
+    assert res["step_id"] == "init"
+
+    # 10. Energy
+    step = await _open_step("energy")
+    res = await hass.config_entries.options.async_configure(
+        step["flow_id"], {"solar_kwp": 4.2, "solar_orientation": "zuid"}
+    )
+    assert res["step_id"] == "init"
+    assert mock_config_entry.options["solar_kwp"] == 4.2
+
+    # 11. Fallback
+    step = await _open_step("fallback")
+    res = await hass.config_entries.options.async_configure(
+        step["flow_id"], {"fallback_temp": 19.0}
+    )
+    assert res["step_id"] == "init"
+    assert mock_config_entry.options["fallback_temp"] == 19.0
