@@ -227,6 +227,11 @@ class AionLogicGuardianSensor(SensorEntity):
 
     def _get_switch_state(self, switch_type):
         """Helper om interne switches te lezen (Best Effort)."""
+        from homeassistant.helpers import entity_registry as er
+        ent_reg = er.async_get(self.hass)
+        if entity_id := ent_reg.async_get_entity_id("switch", DOMAIN, f"{self._entry.entry_id}_{switch_type}"):
+            state = self.hass.states.get(entity_id)
+            return bool(state and state.state == "on")        
         for state in self.hass.states.async_all("switch"):
             if f"_{switch_type}" in state.entity_id and state.state == "on":
                 return True
