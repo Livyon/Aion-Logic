@@ -2,7 +2,10 @@
 import logging
 from datetime import timedelta
 
-from homeassistant.components.device_tracker import ScannerEntity
+try:
+    from homeassistant.components.device_tracker import BaseScannerEntity
+except ImportError:
+    from homeassistant.components.device_tracker import ScannerEntity as BaseScannerEntity
 from homeassistant.components.device_tracker.const import SourceType
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
@@ -27,7 +30,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
         async_add_entities(entities)
         _LOGGER.debug(f"Aion Logic heeft {len(entities)} ScannerEntities aangemaakt voor BLE tags.")
 
-class AionTagTracker(ScannerEntity):
+class AionTagTracker(BaseScannerEntity):
     """Een dedicated Device Tracker voor BLE Tags (180s stale beveiliging)."""
     
     def __init__(self, hass, entry_id, source_entity_id):
@@ -40,6 +43,11 @@ class AionTagTracker(ScannerEntity):
         
         clean_name = source_entity_id.split('.')[-1].replace('_', ' ').title()
         self._attr_name = f"Aion {clean_name}"
+
+    @property
+    def unique_id(self) -> str | None:
+        """Gebruik stabiele unieke ID zodat de tracker in de entity registry verschijnt."""
+        return self._attr_unique_id
 
     @property
     def mac_address(self) -> str | None:
