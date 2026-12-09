@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import area_registry as ar, entity_registry as er
+from homeassistant.helpers.entity_platform import async_get_platforms
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import async_fire_time_changed, mock_restore_cache
 
@@ -164,6 +165,16 @@ async def test_ble_tag_tracker_rssi_and_180s_stale_timeout(
     hass.states.async_set("sensor.ble_sleutel_rssi", "-72")
     await hass.async_block_till_done()
     assert hass.states.get(tracker_id).state == "home"
+    
+    # Interval tick binnen 180s (<180s) houdt tracker verbonden
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=15))
+    await hass.async_block_till_done()
+    assert hass.states.get(tracker_id).state == "home"
+
+    platforms = [p for p in async_get_platforms(hass, DOMAIN) if p.domain == "device_tracker"]
+    tracker_ent = platforms[0].entities[tracker_id]
+    assert tracker_ent._is_valid_presence("not_home") is False
+    await tracker_ent._async_handle_sensor_state_change(SimpleNamespace(data={"new_state": None}))
 
     # Unavailable wordt genegeerd tijdens geldige 180s window
     hass.states.async_set("sensor.ble_sleutel_rssi", "unavailable")
@@ -187,6 +198,9 @@ async def test_ble_tag_tracker_rssi_and_180s_stale_timeout(
     hass.states.async_set("sensor.ble_sleutel_rssi", "-70")
     await hass.async_block_till_done()
     hass.states.async_set("sensor.ble_sleutel_rssi", "off")
+    await hass.async_block_till_done()
+    assert hass.states.get(tracker_id).state == "not_home"
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=20))
     await hass.async_block_till_done()
     assert hass.states.get(tracker_id).state == "not_home"
     
@@ -497,6 +511,12 @@ async def test_guardian_all_branches_and_device_tracker_edge_cases(
     await hass.services.async_call("switch", "turn_on", {"entity_id": pause_id}, blocking=True)
     await hass.async_block_till_done()
     assert hass.states.get(guardian_id).state == "Gepauzeerd (15m)"
+
+    # Fallback pad in _get_switch_state wanneer switch niet in entity_registry staat
+    ent_reg.async_remove(pause_id)
+    hass.states.async_set("switch.fallback_guard_pause", "on")
+    await hass.async_block_till_done()
+    assert hass.states.get(guardian_id).state == "Gepauzeerd (15m)"    
     await hass.services.async_call("switch", "turn_off", {"entity_id": pause_id}, blocking=True)
     await hass.config_entries.async_unload(mock_config_entry.entry_id)
 
