@@ -102,6 +102,13 @@ class AionLogicPauseSwitch(AionLogicInternalSwitch):
             self._timer_remove = None
         self.async_write_ha_state()
 
+    async def async_will_remove_from_hass(self) -> None:
+        """Annuleer actieve pauze-timer bij verwijderen of herladen van de entiteit."""
+        if self._timer_remove:
+            self._timer_remove()
+            self._timer_remove = None
+        await super().async_will_remove_from_hass()
+    
     @callback
     def _async_timer_finished(self, _):
         self._attr_is_on = False
