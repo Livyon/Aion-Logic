@@ -421,3 +421,81 @@ async def test_config_flow_edge_cases_and_remaining_steps(
             step["flow_id"], {"fallback_temp": 18.0}
         )
         assert err_form["errors"] == {"base": "unknown"}
+
+
+async def test_config_flow_guardian_badge_edit_area_and_legacy_str_options(
+    hass: HomeAssistant, mock_config_entry
+):
+    """Dekt resterende config_flow takken: Guardian-status, string-calendar, edit bestaande zone, brain-warning."""
+    mock_config_entry.add_to_hass(hass)
+    area_reg = ar.async_get(hass)
+    area = area_reg.async_create("Kantoor")
+    ent_reg = er.async_get(hass)
+    cam = ent_reg.async_get_or_create("camera", "test", "kantoor_cam", suggested_object_id="kantoor_cam")
+    lamp = ent_reg.async_get_or_create("light", "test", "kantoor_lamp", suggested_object_id="kantoor_lamp")
+    ent_reg.async_update_entity(cam.entity_id, area_id=area.id)
+    ent_reg.async_update_entity(lamp.entity_id, area_id=area.id)
+
+    hass.config_entries.async_update_entry(
+        mock_config_entry,
+        options={
+            **mock_config_entry.options,
+            "presence_sensors": "sensor.single_tag",
+            "family_calendar_entity": "calendar.gezin",
+            CONF_SECURITY_NOTIFY: "notify.a, notify.b",
+            CONF_EMERGENCY_CONTACTS: None,
+        },
+    )
+
+    # Guardian actief maar Brain Comfort -> toont Guardian badge in init + energy warning
+    hass.states.async_set("sensor.aion_logic_brain", "Aion Comfort")
+    hass.states.async_set("sensor.aion_guardian", "Bewaakt (Afwezig)")
+    init_res = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+    assert "Guardian" in init_res["description_placeholders"]["license_status"]
+
+    # Open safety (actieve guardian -> geen warning) en energy (comfort brain -> warning)
+    safety_res = await hass.config_entries.options.async_configure(
+        init_res["flow_id"], {"next_step_id": "safety"}
+    )
+    assert safety_res["description_placeholders"]["warning_text"] == ""
+    await hass.config_entries.options.async_configure(
+        safety_res["flow_id"], {CONF_GUARD_MODE: "autonomous", CONF_SAFETY_NET_MODE: "away_only"}
+    )
+
+    init_res2 = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+    energy_res = await hass.config_entries.options.async_configure(
+        init_res2["flow_id"], {"next_step_id": "energy"}
+    )
+    assert "Neural AI" in energy_res["description_placeholders"]["warning_text"]
+    await hass.config_entries.options.async_configure(energy_res["flow_id"], {})
+
+    # Edit area met camera/lamp auto-discovery en daarna opnieuw openen als bestaande zone
+    init_res3 = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+    area_sel = await hass.config_entries.options.async_configure(
+        init_res3["flow_id"], {"next_step_id": "area_selection"}
+    )
+    edit1 = await hass.config_entries.options.async_configure(
+        area_sel["flow_id"], {"selected_area": area.id}
+    )
+    area_sel2 = await hass.config_entries.options.async_configure(
+        edit1["flow_id"], {"zone_name": "Kantoor", "lookup_prefix": "kantoor"}
+    )
+    edit2 = await hass.config_entries.options.async_configure(
+        area_sel2["flow_id"], {"selected_area": area.id}
+    )
+    assert edit2["step_id"] == "edit_area"
+
+    # Virtual operator met string-notify en lege emergency_contacts
+    init_res4 = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+    vo = await hass.config_entries.options.async_configure(
+        init_res4["flow_id"], {"next_step_id": "virtual_operator"}
+    )
+    vo_done = await hass.config_entries.options.async_configure(
+        vo["flow_id"], {CONF_SECURITY_NOTIFY: ["notify.a"], CONF_EMERGENCY_CONTACTS: ""}
+    )
+    assert vo_done["step_id"] == "init"
+
+    # Brain actief -> Neural badge in init
+    hass.states.async_set("sensor.aion_logic_brain", "Geoptimaliseerd (06:00)")
+    init_neural = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+    assert "Neural" in init_neural["description_placeholders"]["license_status"]
