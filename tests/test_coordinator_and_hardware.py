@@ -1,9 +1,10 @@
 """Tests voor Coordinator, Hardware-Agnostische aansturing, Anchor Guard en Noodloop."""
 import asyncio
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from homeassistant.components import camera, media_source
+import homeassistant.components as ha_components
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from pytest_homeassistant.common import async_mock_service
@@ -95,14 +96,26 @@ async def test_cloud_api_nest_camera_fail_fast(
         original_name="Woonkamer Camera",
     )
 
+    fake_camera = SimpleNamespace(
+        async_get_image=AsyncMock(side_effect=RuntimeError("sleep"))
+    )
+    fake_media_source = SimpleNamespace(async_browse_media=AsyncMock())
+    
     with (
-        patch.object(camera, "async_get_image", side_effect=RuntimeError("sleep")),
-        patch.object(media_source, "async_browse_media") as mock_browse,
+        patch.dict(
+            sys.modules,
+            {
+                "homeassistant.components.camera": fake_camera,
+                "homeassistant.components.media_source": fake_media_source,
+            },
+        ),
+        patch.object(ha_components, "camera", fake_camera, create=True),
+        patch.object(ha_components, "media_source", fake_media_source, create=True),
     ):
         result = await coordinator._async_extract_camera_media(nest_cam.entity_id)
 
     assert result is None
-    mock_browse.assert_not_called()
+    fake_media_source.async_browse_media.assert_not_called()
     await hass.config_entries.async_unload(mock_config_entry.entry_id)
 
 
