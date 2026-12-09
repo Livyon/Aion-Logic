@@ -1,6 +1,9 @@
 """Tests voor de Aion Logic platformen (sensor, switch, binary_sensor, device_tracker, calendar)."""
 import asyncio
 from datetime import timedelta
+import importlib
+import sys
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from homeassistant.core import HomeAssistant, State
@@ -175,6 +178,12 @@ async def test_ble_tag_tracker_rssi_and_180s_stale_timeout(
     assert hass.states.get(tracker_id).state == "not_home"
 
     # Expliciete 'off' zet tracker direct uit
+    hass.states.async_set("sensor.ble_sleutel_rssi", "niet_numeriek")
+    await hass.async_block_till_done()
+    assert hass.states.get(tracker_id).state == "not_home"
+
+    assert hass.states.get(tracker_id).attributes.get("icon") == "mdi:bluetooth-off"
+    
     hass.states.async_set("sensor.ble_sleutel_rssi", "-70")
     await hass.async_block_till_done()
     hass.states.async_set("sensor.ble_sleutel_rssi", "off")
@@ -391,3 +400,119 @@ async def test_pause_switch_unload_cancels_timer_and_restore_entity(
     await _setup_aion(hass, mock_config_entry)
     assert hass.states.get(guest_id).state == "on"
     await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_pause_switch_double_on_and_calendar_parse_error(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Test timer-reset bij herhaald turn_on op pause switch en parse-error in calendar."""
+    await _setup_aion(
+        hass,
+        mock_config_entry,
+        options={CONF_FAMILY_CALENDAR: ["calendar.mix"]},
+    )
+    ent_reg = er.async_get(hass)
+    pause_id = ent_reg.async_get_entity_id(
+        "switch", DOMAIN, f"{mock_config_entry.entry_id}_guard_pause"
+    )
+    cal_id = ent_reg.async_get_entity_id(
+        "calendar", DOMAIN, f"{mock_config_entry.entry_id}_family_calendar_proxy"
+    )
+    await hass.services.async_call("switch", "turn_on", {"entity_id": pause_id}, blocking=True)
+    await hass.services.async_call("switch", "turn_on", {"entity_id": pause_id}, blocking=True)
+
+    now = dt_util.now()
+    service_reg_cls = type(hass.services)
+    orig_async_call = service_reg_cls.async_call
+
+    async def _wrapped(self, domain, service, service_data=None, *args, **kwargs):
+        if domain == "calendar" and service == "get_events" and service_data and service_data.get("entity_id") == "calendar.mix":
+            return {
+                "calendar.mix": {
+                    "events": [
+                        {"summary": "Kapot", "start": "bad-date", "end": "bad-date"},
+                        {"summary": "Geldig", "start": (now + timedelta(hours=1)).isoformat(), "end": (now + timedelta(hours=2)).isoformat()},
+                    ]
+                }
+            }
+        return await orig_async_call(self, domain, service, service_data, *args, **kwargs)
+
+    with patch.object(service_reg_cls, "async_call", _wrapped):
+        res = await hass.services.async_call(
+            "calendar",
+            "get_events",
+            {"entity_id": cal_id, "start_date_time": now.isoformat(), "end_date_time": (now + timedelta(days=1)).isoformat()},
+            blocking=True,
+            return_response=True,
+        )
+    assert [e["summary"] for e in res[cal_id]["events"]] == ["Geldig"]
+    assert hass.states.get(cal_id).attributes.get("message") == "Geldig"
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_guardian_all_branches_and_device_tracker_edge_cases(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Test Guardian Anchor Guard, Nacht/Alarm/Pauze/Manueel en device_tracker edge cases."""
+    hass.states.async_set("person.kyle", "not_home")
+    hass.states.async_set("sun.sun", "above_horizon", {"elevation": "ongeldig"})
+    await _setup_aion(
+        hass,
+        mock_config_entry,
+        options={
+            CONF_GUARD_MODE: GUARD_MODE_AUTONOMOUS,
+            "home_wifi_ssid": "ThuisSSID",
+            "wifi_tracker_sensors": ["sensor.kyle_wifi"],
+            "presence_sensors": ["sensor.ble_tag"],
+            "area_wk": {"window_sensors": ["binary_sensor.raam_wk"]},
+        },
+    )
+    ent_reg = er.async_get(hass)
+    guardian_id = ent_reg.async_get_entity_id(
+        "sensor", DOMAIN, f"{mock_config_entry.entry_id}_guardian_status"
+    )
+    pause_id = ent_reg.async_get_entity_id(
+        "switch", DOMAIN, f"{mock_config_entry.entry_id}_guard_pause"
+    )
+    master_id = ent_reg.async_get_entity_id(
+        "switch", DOMAIN, f"{mock_config_entry.entry_id}_guard_master"
+    )
+    guest_id = ent_reg.async_get_entity_id(
+        "switch", DOMAIN, f"{mock_config_entry.entry_id}_guest_mode"
+    )
+
+    # Anchor Guard via Wi-Fi SSID -> Veilig; Nacht/Alarm scenario -> Bewaakt/GEVAAR
+    hass.states.async_set("sensor.kyle_wifi", "ThuisSSID")
+    hass.states.async_set("sensor.ble_tag", "home")
+    hass.bus.async_fire("aion_logic_scenario_update", {"scenario": "Nacht", "raw_scenario": "nacht"})
+    await hass.async_block_till_done()
+    assert hass.states.get(guardian_id).state == "Bewaakt (Nacht)"
+
+    hass.bus.async_fire("aion_logic_scenario_update", {"scenario": "Alarm", "raw_scenario": "alarm"})
+    await hass.async_block_till_done()
+    assert hass.states.get(guardian_id).state == "GEVAAR!"
+
+    # Guest mode + pause switch
+    await hass.services.async_call("switch", "turn_on", {"entity_id": guest_id}, blocking=True)
+    await hass.services.async_call("switch", "turn_on", {"entity_id": pause_id}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.states.get(guardian_id).state == "Gepauzeerd (15m)"
+    await hass.services.async_call("switch", "turn_off", {"entity_id": pause_id}, blocking=True)
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+    # Manual mode met master switch ON -> Bewaakt (Manueel)
+    await _setup_aion(hass, mock_config_entry, options={CONF_GUARD_MODE: GUARD_MODE_MANUAL})
+    await hass.services.async_call("switch", "turn_on", {"entity_id": master_id}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.states.get(guardian_id).state == "Bewaakt (Manueel)"
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+    # ImportError fallback in device_tracker testen en herstellen
+    import custom_components.aion_logic.device_tracker as dt_mod
+    fake_dt = SimpleNamespace(ScannerEntity=object, const=SimpleNamespace(SourceType=SimpleNamespace(BLUETOOTH_LE="bluetooth_le")))
+    try:
+        with patch.dict(sys.modules, {"homeassistant.components.device_tracker": fake_dt, "homeassistant.components.device_tracker.const": fake_dt.const}):
+            reloaded = importlib.reload(dt_mod)
+            assert reloaded.AionTagTracker(hass, "e1", "sensor.t").mac_address is None
+    finally:
+        importlib.reload(dt_mod)
