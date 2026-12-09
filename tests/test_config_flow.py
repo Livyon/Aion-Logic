@@ -256,3 +256,44 @@ async def test_options_flow_all_configuration_steps(
     )
     assert res["step_id"] == "init"
     assert mock_config_entry.options["fallback_temp"] == 19.0
+
+
+async def test_options_flow_optional_fields_can_be_left_empty(
+    hass: HomeAssistant, mock_config_entry
+):
+    """Controleer dat optionele selectors leeg opgeslagen kunnen worden zonder InvalidData."""
+    mock_config_entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(
+        mock_config_entry,
+        options={
+            **mock_config_entry.options,
+            CONF_CENTRAL_VENT: "fan.oud",
+            CONF_ENERGY_SENSOR: "sensor.oud_tarief",
+        },
+    )
+
+    async def _open_step(step_id: str):
+        res = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+        return await hass.config_entries.options.async_configure(
+            res["flow_id"], {"next_step_id": step_id}
+        )
+
+    # Air quality zonder central_ventilation_unit wist oude keuze
+    step = await _open_step("air_quality")
+    res = await hass.config_entries.options.async_configure(
+        step["flow_id"], {CONF_ENABLE_NIGHT_VENT: False, CONF_ENABLE_HUMIDITY: True}
+    )
+    assert res["step_id"] == "init"
+    assert mock_config_entry.options[CONF_CENTRAL_VENT] is None
+
+    # Drivers zonder verplichte sensor/notify
+    step = await _open_step("drivers")
+    res = await hass.config_entries.options.async_configure(step["flow_id"], {})
+    assert res["step_id"] == "init"
+    assert mock_config_entry.options[CONF_DRIVER_1_SENSOR] is None
+
+    # Energy zonder dynamische sensor wist oude keuze
+    step = await _open_step("energy")
+    res = await hass.config_entries.options.async_configure(step["flow_id"], {})
+    assert res["step_id"] == "init"
+    assert mock_config_entry.options[CONF_ENERGY_SENSOR] is None
