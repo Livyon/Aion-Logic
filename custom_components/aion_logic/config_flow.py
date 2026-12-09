@@ -669,7 +669,7 @@ class AionLogicOptionsFlow(OptionsFlow):
             vol.Optional("solar_orientation", description="Oriëntatie", default=self.options.get("solar_orientation", "zuid")): selector.SelectSelector(selector.SelectSelectorConfig(options=["zuid", "oost_west", "oost", "west", "zuid_oost", "zuid_west"], mode=selector.SelectSelectorMode.DROPDOWN)),
             vol.Optional("boiler_entity", description="Slimme Boiler / Warmtepompboiler"): selector.EntitySelector({"domain": ["water_heater", "climate"]}),    
             # We maken de sensor optioneel, zodat mensen het ook leeg kunnen laten (Sla stap over)
-            vol.Optional(CONF_ENERGY_SENSOR, description="Of gebruik Dynamisch Tarief Sensor", default=current_sensor if current_sensor else vol.UNDEFINED): selector.EntitySelector({"domain": ["sensor", "binary_sensor"]}),
+            vol.Optional(CONF_ENERGY_SENSOR, description={"suggested_value": current_sensor}): selector.EntitySelector({"domain": ["sensor", "binary_sensor"]}),
             vol.Optional(CONF_ENERGY_TAG, default=current_tag): selector.TextSelector(),
         })
 
@@ -764,9 +764,9 @@ class AionLogicOptionsFlow(OptionsFlow):
         schema = vol.Schema({
             # Bestuurder 1
             vol.Optional(CONF_DRIVER_1_NAME, default=self.options.get(CONF_DRIVER_1_NAME, "Bestuurder 1")): selector.TextSelector(),
-            vol.Optional(CONF_DRIVER_1_SENSOR, description="Bluetooth/Wifi Sensor", default=self.options.get(CONF_DRIVER_1_SENSOR) or vol.UNDEFINED): selector.EntitySelector({"domain": ["binary_sensor", "sensor", "device_tracker"]}),
+            vol.Optional(CONF_DRIVER_1_SENSOR, description={"suggested_value": self.options.get(CONF_DRIVER_1_SENSOR)}): selector.EntitySelector({"domain": ["binary_sensor", "sensor", "device_tracker"]}),
             vol.Optional(CONF_DRIVER_1_TRIGGER, description="Specifieke Waarde (bv. SSID of 'Automotive')", default=self.options.get(CONF_DRIVER_1_TRIGGER, "")): selector.TextSelector(),
-            vol.Optional(CONF_DRIVER_1_NOTIFY, description="Notificatie Service", default=self.options.get(CONF_DRIVER_1_NOTIFY) or vol.UNDEFINED): selector.SelectSelector(
+            vol.Optional(CONF_DRIVER_1_NOTIFY, description={"suggested_value": self.options.get(CONF_DRIVER_1_NOTIFY)}): selector.SelectSelector(
                 selector.SelectSelectorConfig(
                     options=notify_options,
                     multiple=False,         # Zet op True als je tóch meerdere mensen wilt sturen
@@ -777,9 +777,9 @@ class AionLogicOptionsFlow(OptionsFlow):
             
             # Bestuurder 2
             vol.Optional(CONF_DRIVER_2_NAME, default=self.options.get(CONF_DRIVER_2_NAME, "Bestuurder 2")): selector.TextSelector(),
-            vol.Optional(CONF_DRIVER_2_SENSOR, description="Bluetooth/Wifi Sensor", default=self.options.get(CONF_DRIVER_2_SENSOR) or vol.UNDEFINED): selector.EntitySelector({"domain": ["binary_sensor", "sensor", "device_tracker"]}),
+            vol.Optional(CONF_DRIVER_2_SENSOR, description={"suggested_value": self.options.get(CONF_DRIVER_2_SENSOR)}): selector.EntitySelector({"domain": ["binary_sensor", "sensor", "device_tracker"]}),
             vol.Optional(CONF_DRIVER_2_TRIGGER, description="Specifieke Waarde (bv. SSID of 'Automotive')", default=self.options.get(CONF_DRIVER_2_TRIGGER, "")): selector.TextSelector(),
-            vol.Optional(CONF_DRIVER_2_NOTIFY, description="Notificatie Service", default=self.options.get(CONF_DRIVER_2_NOTIFY) or vol.UNDEFINED): selector.SelectSelector(
+            vol.Optional(CONF_DRIVER_2_NOTIFY, description={"suggested_value": self.options.get(CONF_DRIVER_2_NOTIFY)}): selector.SelectSelector(
                 selector.SelectSelectorConfig(
                     options=notify_options,
                     multiple=False,
@@ -812,7 +812,7 @@ class AionLogicOptionsFlow(OptionsFlow):
 
         schema = vol.Schema({
             vol.Required(CONF_ENABLE_NIGHT_VENT, default=self.options.get(CONF_ENABLE_NIGHT_VENT, False)): selector.BooleanSelector(),
-            vol.Optional(CONF_CENTRAL_VENT, default=self.options.get(CONF_CENTRAL_VENT) or vol.UNDEFINED): selector.EntitySelector({
+            vol.Optional(CONF_CENTRAL_VENT, description={"suggested_value": self.options.get(CONF_CENTRAL_VENT)}): selector.EntitySelector({
                 "domain": ["fan", "switch", "select"]
             }),
             vol.Required(CONF_ENABLE_HUMIDITY, default=self.options.get(CONF_ENABLE_HUMIDITY, True)): selector.BooleanSelector(),
