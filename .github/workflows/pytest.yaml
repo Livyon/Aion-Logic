@@ -36,4 +36,4 @@ jobs:
 
       - name: Run pytest
         run: |
-          pytest -v --tb=short --cov=custom_components/aion_logic --cov-report=term-missing
+          pytest -v --tb=short --cov=custom_components/aion_logic --cov-report=term-missing --cov-fail-under=70
