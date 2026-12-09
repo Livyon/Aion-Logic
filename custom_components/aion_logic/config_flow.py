@@ -86,7 +86,7 @@ def _get_entities_schema(options: dict) -> vol.Schema:
         vol.Optional(CONF_FAMILY_CALENDAR, description={"suggested_value": default_calendars}): selector.EntitySelector({"domain": "calendar", "multiple": True}),
 
         # Reistijd (Optioneel)
-        vol.Optional("travel_time_sensor", description="Reistijd Sensor (Waze/Google)", **({"default": options.get("travel_time_sensor")} if options.get("travel_time_sensor") else {})): selector.EntitySelector({"domain": "sensor"}),
+        vol.Optional("travel_time_sensor", description={"suggested_value": options.get("travel_time_sensor")}): selector.EntitySelector({"domain": "sensor"}),
     })
 
 def _get_lifestyle_schema(options: dict) -> vol.Schema:
@@ -98,28 +98,28 @@ def _get_lifestyle_schema(options: dict) -> vol.Schema:
         # 1. Thuiskomst
         vol.Optional(CONF_LS_COMING_HOME_ON, default=_get_list(options, CONF_LS_COMING_HOME_ON)): selector.EntitySelector({"domain": ["light", "switch"], "multiple": True}),
         vol.Optional(CONF_LS_COMING_HOME_BRIGHTNESS, default=options.get(CONF_LS_COMING_HOME_BRIGHTNESS, 100)): selector.NumberSelector({"min": 1, "max": 100, "step": 1, "mode": "slider", "unit_of_measurement": "%"}),
-        vol.Optional(CONF_LS_COMING_HOME_SCENE, default=_scene_default(CONF_LS_COMING_HOME_SCENE)): selector.EntitySelector({"domain": "scene"}),
+        vol.Optional(CONF_LS_COMING_HOME_SCENE, description={"suggested_value": options.get(CONF_LS_COMING_HOME_SCENE)}): selector.EntitySelector({"domain": "scene"}),
         vol.Optional(CONF_LS_COMING_HOME_AUTO, default=_get_list(options, CONF_LS_COMING_HOME_AUTO)): selector.EntitySelector({"domain": "automation", "multiple": True}),
         vol.Optional(CONF_LS_SUN_CHECK, default=options.get(CONF_LS_SUN_CHECK, True)): selector.BooleanSelector(),
         
         # 2. Vertrek
         vol.Optional(CONF_LS_LEAVING_HOME_OFF, default=_get_list(options, CONF_LS_LEAVING_HOME_OFF)): selector.EntitySelector({"domain": ["light", "switch"], "multiple": True}),
-        vol.Optional(CONF_LS_LEAVING_HOME_SCENE, default=_scene_default(CONF_LS_LEAVING_HOME_SCENE)): selector.EntitySelector({"domain": "scene"}),
+        vol.Optional(CONF_LS_LEAVING_HOME_SCENE, description={"suggested_value": options.get(CONF_LS_LEAVING_HOME_SCENE)}): selector.EntitySelector({"domain": "scene"}),
         vol.Optional(CONF_LS_LEAVING_HOME_AUTO, default=_get_list(options, CONF_LS_LEAVING_HOME_AUTO)): selector.EntitySelector({"domain": "automation", "multiple": True}),
 
         # 3. Slapen
         vol.Optional(CONF_LS_NIGHT_OFF, default=_get_list(options, CONF_LS_NIGHT_OFF)): selector.EntitySelector({"domain": ["light", "switch"], "multiple": True}),
-        vol.Optional(CONF_LS_NIGHT_OFF_SCENE, default=_scene_default(CONF_LS_NIGHT_OFF_SCENE)): selector.EntitySelector({"domain": "scene"}),
+        vol.Optional(CONF_LS_NIGHT_OFF_SCENE, description={"suggested_value": options.get(CONF_LS_NIGHT_OFF_SCENE)}): selector.EntitySelector({"domain": "scene"}),
         
         vol.Optional(CONF_LS_NIGHT_ON, default=_get_list(options, CONF_LS_NIGHT_ON)): selector.EntitySelector({"domain": ["light", "switch"], "multiple": True}),
         vol.Optional(CONF_LS_NIGHT_ON_BRIGHTNESS, default=options.get(CONF_LS_NIGHT_ON_BRIGHTNESS, 20)): selector.NumberSelector({"min": 1, "max": 100, "step": 1, "mode": "slider", "unit_of_measurement": "%"}),
-        vol.Optional(CONF_LS_NIGHT_ON_SCENE, default=_scene_default(CONF_LS_NIGHT_ON_SCENE)): selector.EntitySelector({"domain": "scene"}),
+        vol.Optional(CONF_LS_NIGHT_ON_SCENE, description={"suggested_value": options.get(CONF_LS_NIGHT_ON_SCENE)}): selector.EntitySelector({"domain": "scene"}),
         vol.Optional(CONF_LS_NIGHT_AUTO, default=_get_list(options, CONF_LS_NIGHT_AUTO)): selector.EntitySelector({"domain": "automation", "multiple": True}),
 
         # 4. Opstaan
         vol.Optional(CONF_LS_MORNING_ON, default=_get_list(options, CONF_LS_MORNING_ON)): selector.EntitySelector({"domain": ["light", "switch"], "multiple": True}),
         vol.Optional(CONF_LS_MORNING_BRIGHTNESS, default=options.get(CONF_LS_MORNING_BRIGHTNESS, 100)): selector.NumberSelector({"min": 1, "max": 100, "step": 1, "mode": "slider", "unit_of_measurement": "%"}),
-        vol.Optional(CONF_LS_MORNING_SCENE, default=_scene_default(CONF_LS_MORNING_SCENE)): selector.EntitySelector({"domain": "scene"}),
+        vol.Optional(CONF_LS_MORNING_SCENE, description={"suggested_value": options.get(CONF_LS_MORNING_SCENE)}): selector.EntitySelector({"domain": "scene"}),
         vol.Optional(CONF_LS_MORNING_AUTO, default=_get_list(options, CONF_LS_MORNING_AUTO)): selector.EntitySelector({"domain": "automation", "multiple": True}),
     })
 
@@ -170,7 +170,7 @@ def _get_safety_schema(options: dict, notify_services: list = None) -> vol.Schem
         vol.Optional(CONF_PERIMETER_COOLDOWN, description="Cooldown Perimeter (Minuten)", default=options.get(CONF_PERIMETER_COOLDOWN, 15)): selector.NumberSelector({"min": 0, "max": 60, "step": 1, "mode": "slider", "unit_of_measurement": "min"}),
         
         # HIER IS DE AANPASSING (default=default_alarm):
-        vol.Optional(CONF_ALARM_PANEL, description="Of koppel Extern Alarm (bv. Alarmo)", default=default_alarm): selector.EntitySelector({"domain": "alarm_control_panel"}),
+        vol.Optional(CONF_ALARM_PANEL, description={"suggested_value": current_alarm}): selector.EntitySelector({"domain": "alarm_control_panel"}),
         vol.Optional(CONF_DEFENSE_LIGHTS, description="Lichten Knipperen (Stroboscoop)", default=_get_list(options, CONF_DEFENSE_LIGHTS)): selector.EntitySelector({"domain": ["light", "switch"], "multiple": True}),
         vol.Optional(CONF_DEFENSE_SPEAKERS, description="Speakers voor Sirene/TTS", default=_get_list(options, CONF_DEFENSE_SPEAKERS)): selector.EntitySelector({"domain": "media_player", "multiple": True}),
         vol.Optional("defense_sirens", description="Sirenes (Zigbee/Matter/Lokaal)", default=_get_list(options, "defense_sirens")): selector.EntitySelector({"domain": "siren", "multiple": True}),        
@@ -232,9 +232,9 @@ def _get_zone_schema_generic(zone_data: dict, zone_slot_key: str = None) -> vol.
         vol.Optional("enable_safety_net", default=zone_data.get("enable_safety_net", False)): selector.BooleanSelector(),
         vol.Optional("is_night_origin", default=zone_data.get("is_night_origin", False)): selector.BooleanSelector(),        
         vol.Required("lookup_prefix", default=zone_data.get("lookup_prefix", "woonkamer")): selector.SelectSelector(selector.SelectSelectorConfig(options=SETPOINT_GROUPS, mode=selector.SelectSelectorMode.DROPDOWN)),
-        vol.Optional("zone_ventilation", default=_safe_default("zone_ventilation")): selector.EntitySelector({"domain": ["fan", "switch", "select"]}),
-        vol.Optional("camera_entity", description="Zone Camera (Beeldverificatie Inbraak)", default=_safe_default("camera_entity")): selector.EntitySelector({"domain": "camera"}),
-        vol.Optional("humidity_sensor", default=_safe_default("humidity_sensor")): selector.EntitySelector({"domain": ["sensor", "binary_sensor"],"device_class": ["humidity", "moisture"]}),
+        vol.Optional("zone_ventilation", description={"suggested_value": zone_data.get("zone_ventilation")}): selector.EntitySelector({"domain": ["fan", "switch", "select"]}),
+        vol.Optional("camera_entity", description={"suggested_value": zone_data.get("camera_entity")}): selector.EntitySelector({"domain": "camera"}),
+        vol.Optional("humidity_sensor", description={"suggested_value": zone_data.get("humidity_sensor")}): selector.EntitySelector({"domain": ["sensor", "binary_sensor"],"device_class": ["humidity", "moisture"]}),
     })
 
 def _get_setpoints_schema(options: dict, prefix: str) -> vol.Schema:
@@ -426,17 +426,40 @@ class AionLogicOptionsFlow(OptionsFlow):
         )
 
     async def async_step_general(self, user_input=None): return await self._async_show_form_step(user_input, "general", _get_general_schema, False)
-    async def async_step_entities(self, user_input=None): return await self._async_show_form_step(user_input, "entities", _get_entities_schema, False)
+
+    async def async_step_entities(self, user_input=None):
+        if user_input is not None:
+            user_dict = dict(user_input)
+            if "travel_time_sensor" not in user_dict:
+                user_dict["travel_time_sensor"] = None
+            return await self._async_show_form_step(user_dict, "entities", _get_entities_schema, False)
+        return await self._async_show_form_step(None, "entities", _get_entities_schema, False)
+
     async def async_step_fallback(self, user_input=None): return await self._async_show_form_step(user_input, "fallback", _get_fallback_schema, False)
     
     async def async_step_lifestyle(self, user_input=None):
         """Handler voor de Lifestyle configuratie."""
-        return await self._async_show_form_step(user_input, "lifestyle", _get_lifestyle_schema, False)
+        if user_input is not None:
+            user_dict = dict(user_input)
+            for scene_key in (
+                CONF_LS_COMING_HOME_SCENE,
+                CONF_LS_LEAVING_HOME_SCENE,
+                CONF_LS_NIGHT_OFF_SCENE,
+                CONF_LS_NIGHT_ON_SCENE,
+                CONF_LS_MORNING_SCENE,
+            ):
+                if scene_key not in user_dict:
+                    user_dict[scene_key] = None
+            return await self._async_show_form_step(user_dict, "lifestyle", _get_lifestyle_schema, False)
+        return await self._async_show_form_step(None, "lifestyle", _get_lifestyle_schema, False)
     
     async def async_step_safety(self, user_input=None):
         """Handler voor Lokale Safety configuratie."""
         if user_input is not None:
-            self.options.update(user_input)
+            user_dict = dict(user_input)
+            if CONF_ALARM_PANEL not in user_dict:
+                user_dict[CONF_ALARM_PANEL] = None
+            self.options.update(user_dict)
             self.hass.config_entries.async_update_entry(self.config_entry, options=self.options)
             return await self.async_step_init()
 
@@ -651,8 +674,9 @@ class AionLogicOptionsFlow(OptionsFlow):
         """Stap voor Universele Energie triggers."""
         if user_input is not None:
             # --- FIX: Expliciet leegmaken als de gebruiker het veld wist ---
-            if CONF_ENERGY_SENSOR not in user_input:
-                user_input[CONF_ENERGY_SENSOR] = None
+            for key in (CONF_ENERGY_SENSOR, "p1_meter_sensor", "boiler_entity"):
+                if key not in user_input:
+                    user_input[key] = None
             
             # Update de opties met de nieuwe (of lege) waarden
             self.options.update(user_input)
@@ -664,10 +688,10 @@ class AionLogicOptionsFlow(OptionsFlow):
         current_tag = self.options.get(CONF_ENERGY_TAG, "low") # Default gokje op 'low'
 
         schema = vol.Schema({
-            vol.Optional("p1_meter_sensor", description="P1 Meter (Actueel Vermogen W)"): selector.EntitySelector({"domain": "sensor", "device_class": "power"}),
+            vol.Optional("p1_meter_sensor", description={"suggested_value": self.options.get("p1_meter_sensor")}): selector.EntitySelector({"domain": "sensor", "device_class": "power"}),
             vol.Optional("solar_kwp", description="Zonnepanelen Totaal (kWp)", default=self.options.get("solar_kwp", 0.0)): selector.NumberSelector({"min": 0.0, "max": 20.0, "step": 0.1, "mode": "box", "unit_of_measurement": "kWp"}),
             vol.Optional("solar_orientation", description="Oriëntatie", default=self.options.get("solar_orientation", "zuid")): selector.SelectSelector(selector.SelectSelectorConfig(options=["zuid", "oost_west", "oost", "west", "zuid_oost", "zuid_west"], mode=selector.SelectSelectorMode.DROPDOWN)),
-            vol.Optional("boiler_entity", description="Slimme Boiler / Warmtepompboiler"): selector.EntitySelector({"domain": ["water_heater", "climate"]}),    
+            vol.Optional("boiler_entity", description={"suggested_value": self.options.get("boiler_entity")}): selector.EntitySelector({"domain": ["water_heater", "climate"]}),    
             # We maken de sensor optioneel, zodat mensen het ook leeg kunnen laten (Sla stap over)
             vol.Optional(CONF_ENERGY_SENSOR, description={"suggested_value": current_sensor}): selector.EntitySelector({"domain": ["sensor", "binary_sensor"]}),
             vol.Optional(CONF_ENERGY_TAG, default=current_tag): selector.TextSelector(),
@@ -720,18 +744,18 @@ class AionLogicOptionsFlow(OptionsFlow):
         def_doorbell = cur_doorbell if cur_doorbell else vol.UNDEFINED
         
         schema = vol.Schema({
-            vol.Optional("wall_panel_device", description="De Tablet/Telefoon", default=def_device): selector.SelectSelector(
+            vol.Optional("wall_panel_device", description={"suggested_value": cur_device}): selector.SelectSelector(
                  selector.SelectSelectorConfig(
                      options=notify_options, multiple=False, mode=selector.SelectSelectorMode.DROPDOWN, custom_value=True
                  )
              ),
-            vol.Optional("wall_panel_motion_sensor", description="Optionele PIR/Radar", default=def_motion): selector.EntitySelector({
+            vol.Optional("wall_panel_motion_sensor", description={"suggested_value": cur_motion}): selector.EntitySelector({
                  "domain":["binary_sensor", "sensor"]
              }),
             vol.Required("wall_panel_night_brightness", default=self.options.get("wall_panel_night_brightness", 10)): selector.NumberSelector({
                 "min": 1, "max": 100, "step": 1, "mode": "slider", "unit_of_measurement": "%"
             }),
-            vol.Optional("wall_panel_doorbell_sensor", default=def_doorbell): selector.EntitySelector({
+            vol.Optional("wall_panel_doorbell_sensor", description={"suggested_value": cur_doorbell}): selector.EntitySelector({
                  "domain": ["binary_sensor", "sensor", "event"]
             }),
             vol.Optional("wall_panel_doorbell_path", default=self.options.get("wall_panel_doorbell_path", "/lovelace/deurbel")): selector.TextSelector(),
