@@ -431,7 +431,7 @@ class AionLogicCoordinator:
                 self._listeners.append(async_call_later(self.hass, eff_ghost_window, verify_departure))
                 return
 
-            is_real_arrival = (new_state.state == "home" and old_state.state != "home")
+            is_real_arrival = (new_state.state == "home" and old_state is not None and old_state.state != "home")
 
             if is_real_arrival:
                 departed_at = self._person_departure_time.get(entity_id)
