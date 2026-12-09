@@ -140,10 +140,10 @@ async def test_ble_tag_tracker_rssi_and_180s_stale_timeout(
         mock_config_entry,
         options={"presence_sensors": ["sensor.ble_sleutel_rssi"]},
     )
-    ent_reg = er.async_get(hass)
-    tracker_id = ent_reg.async_get_entity_id(
-        "device_tracker", DOMAIN, f"{mock_config_entry.entry_id}_sensor.ble_sleutel_rssi_tracker"
-    )
+    trackers = hass.states.async_all("device_tracker")
+    assert len(trackers) == 1
+    tracker_id = trackers[0].entity_id
+    assert tracker_id is not None
     assert hass.states.get(tracker_id).state == "not_home"
 
     # Extreem zwak signaal (< -125) negeren
@@ -184,19 +184,20 @@ async def test_proxy_calendar_merges_events(
     t0 = (now + timedelta(hours=1)).isoformat()
     t0_end = (now + timedelta(hours=2)).isoformat()
 
-    orig_async_call = hass.services.async_call
+    service_reg_cls = type(hass.services)
+    orig_async_call = service_reg_cls.async_call
 
-    async def _wrapped_async_call(domain, service, service_data=None, *args, **kwargs):
+    async def _wrapped_async_call(self, domain, service, service_data=None, *args, **kwargs):
         if domain == "calendar" and service == "get_events" and service_data:
             target = service_data.get("entity_id")
             if target == "calendar.werk":
                 return {"calendar.werk": {"events": [{"summary": "Meeting", "start": t1, "end": t2}]}}
             if target == "calendar.prive":
                 return {"calendar.prive": {"events": [{"summary": "Tandarts", "start": t0, "end": t0_end}]}}
-        return await orig_async_call(domain, service, service_data, *args, **kwargs)
+        return await orig_async_call(self, domain, service, service_data, *args, **kwargs)
 
-    with patch.object(hass.services, "async_call", side_effect=_wrapped_async_call):
-        events = await orig_async_call(
+    with patch.object(service_reg_cls, "async_call", _wrapped_async_call):
+        events = await hass.services.async_call(
             "calendar",
             "get_events",
             {"entity_id": cal_id, "start_date_time": now.isoformat(), "end_date_time": (now + timedelta(days=1)).isoformat()},
