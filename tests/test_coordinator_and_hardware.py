@@ -466,6 +466,13 @@ async def test_notification_actions_and_payload_builder(
             await coordinator._async_handle_notification_action(SimpleNamespace(data={"action": act}))
 
     assert len(notify_calls) >= 3
+    ent_reg = er.async_get(hass)
+    pause_id = ent_reg.async_get_entity_id(
+        "switch", DOMAIN, f"{mock_config_entry.entry_id}_guard_pause"
+    )
+    assert hass.states.get(pause_id).state == "on"
+    await hass.services.async_call("switch", "turn_off", {"entity_id": pause_id}, blocking=True)
+    
     await hass.config_entries.async_unload(mock_config_entry.entry_id)
 
 
