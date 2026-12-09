@@ -3,10 +3,10 @@ import asyncio
 from datetime import timedelta
 from unittest.mock import patch
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import area_registry as ar, entity_registry as er
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant.common import async_fire_time_changed
+from pytest_homeassistant.common import async_fire_time_changed, mock_restore_cache
 
 from custom_components.aion_logic.const import (
     CONF_ALARM_PANEL,
@@ -367,4 +367,27 @@ async def test_proxy_calendar_all_day_and_error_handling(
         )
     assert len(res[cal_id]["events"]) == 1
     assert res[cal_id]["events"][0]["summary"] == "Vrije dag"
-    await hass.config_entries.async_unload(mock_config_entry.entry_id)    
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_pause_switch_unload_cancels_timer_and_restore_entity(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Test dat async_will_remove_from_hass de pauzetimer opruimt en RestoreEntity werkt."""
+    await _setup_aion(hass, mock_config_entry)
+    ent_reg = er.async_get(hass)
+    pause_id = ent_reg.async_get_entity_id(
+        "switch", DOMAIN, f"{mock_config_entry.entry_id}_guard_pause"
+    )
+    guest_id = ent_reg.async_get_entity_id(
+        "switch", DOMAIN, f"{mock_config_entry.entry_id}_guest_mode"
+    )
+
+    # Zet pause aan en unload direct zonder handmatige turn_off -> mag geen lingering timer geven
+    await hass.services.async_call("switch", "turn_on", {"entity_id": pause_id}, blocking=True)
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+    mock_restore_cache(hass, [State(guest_id, "on")])
+    await _setup_aion(hass, mock_config_entry)
+    assert hass.states.get(guest_id).state == "on"
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
