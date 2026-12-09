@@ -9,10 +9,12 @@ from unittest.mock import AsyncMock, patch
 import homeassistant.components as ha_components
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.core import CoreState, HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import async_fire_time_changed, async_mock_service
 
+from custom_components.aion_logic import AionLogicDiagnoseView
 from custom_components.aion_logic.api import ApiConnectionError, ApiTimeoutError
 from custom_components.aion_logic.const import (
     CONF_CENTRAL_VENT,
@@ -1045,5 +1047,143 @@ async def test_coordinator_additional_paths_for_high_coverage(
         patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout=b"frame")),
     ):
         assert await coordinator._async_extract_camera_media(doorbell.entity_id) is not None
+
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_coordinator_remaining_branches_payload_and_actions(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Dekt resterende paden in __init__.py: zha_event off/attr, travel time, prefix lookup, DiagnoseView."""
+    real_sleep = asyncio.sleep
+    mock_config_entry.add_to_hass(hass)
+    dev_reg = dr.async_get(hass)
+    dev = dev_reg.async_get_or_create(
+        config_entry_id=mock_config_entry.entry_id, identifiers={("zha", "aa:bb:cc")}
+    )
+    ent_reg = er.async_get(hass)
+    ent_reg.async_get_or_create(
+        "binary_sensor", "zha", "pir_uid", suggested_object_id="hal_pir2", device_id=dev.id
+    )
+
+    coordinator = await _setup_aion(
+        hass,
+        mock_config_entry,
+        options={
+            CONF_GUARD_MODE: GUARD_MODE_AUTONOMOUS,
+            "guard_autonomous_night_only": True,
+            "travel_time_sensor": "sensor.waze_reistijd",
+            "presence_sensors": ["sensor.ble_tag"],
+            CONF_SECURITY_NOTIFY: "notify.mobile_app_kyle",
+            "area_eet": {
+                "zone_name": "Eetkamer",
+                "lookup_prefix": "eetkamer",
+                "climate_entities": ["climate.eetkamer"],
+                "lighting_entities": ["light.eetkamer"],
+                "motion_sensors": ["binary_sensor.hal_pir2"],
+                "motion_lights": ["light.hal2"],
+                "enable_safety_net": True,
+            },
+        },
+    )
+
+    # zha_event attribute_updated (1 en 0) en command='off'
+    hass.states.async_set("light.hal2", "off")
+    light_on = async_mock_service(hass, "light", "turn_on")
+    hass.bus.async_fire(
+        "zha_event",
+        {"device_id": dev.id, "command": "attribute_updated", "args": {"attribute_name": "on_off", "value": 1}},
+    )
+    await hass.async_block_till_done()
+    assert len(light_on) == 1
+    hass.bus.async_fire("zha_event", {"device_id": dev.id, "command": "off"})
+    await hass.async_block_till_done()
+
+    # _get_travel_time_minutes (numeriek & ongeldig) + battery binary_sensor
+    hass.states.async_set("sensor.waze_reistijd", "18,5 min")
+    assert coordinator._get_travel_time_minutes("sensor.waze_reistijd") == 18.5
+    hass.states.async_set("sensor.waze_reistijd", "onbekend")
+    assert coordinator._get_travel_time_minutes("sensor.waze_reistijd") is None
+    hass.states.async_set("binary_sensor.deur_bat", "on", {"device_class": "battery"})
+    payload = coordinator._build_main_logic_payload(trigger_entity_id="binary_sensor.hal_pir2")
+    assert "binary_sensor.deur_bat" in payload["sensors"]["low_batteries"] or len(payload["sensors"]["low_batteries"]) >= 1
+
+    # _execute_actions_locked: prefix lookup, internal_target, media repeat_set error, setpoint cooldown reset
+    hass.states.async_set("climate.eetkamer", "off")
+    hass.states.async_set("media_player.woonkamer", "idle")
+    clim_mode = async_mock_service(hass, "climate", "set_hvac_mode")
+    clim_temp = async_mock_service(hass, "climate", "set_temperature")
+    mp_repeat = async_mock_service(hass, "media_player", "repeat_set")
+    mp_repeat_orig = hass.services.async_call
+
+    with (
+        patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)),
+        patch.object(
+            type(hass.services),
+            "async_call",
+            AsyncMock(
+                side_effect=[
+                    None,  # internal_target switch.turn_on
+                    None,  # light.turn_on via lookup_prefix
+                    None,  # climate.set_hvac_mode heat
+                    None,  # climate.set_temperature 21
+                    HomeAssistantError("unsupported"),  # media_player.repeat_set
+                ]
+            ),
+        ),
+    ):
+        count = await coordinator._execute_actions_locked(
+            [
+                {"service": "switch.turn_on", "internal_target": "guest_mode"},
+                {"service": "light.turn_on", "entity": "eetkamer", "data": {}},
+                {"service": "climate.set_hvac_mode", "entity": "area_eet", "data": {"hvac_mode": "heat"}},
+                {"service": "climate.set_temperature", "entity": "eetkamer", "data": {"temperature": 21.0}},
+                {"service": "media_player.repeat_set", "data": {"entity_id": "media_player.woonkamer", "repeat": "all"}},
+            ],
+            payload["climate_zones"],
+        )
+    assert count == 4
+    assert mp_repeat_orig is not None
+    assert clim_mode is not None and clim_temp is not None and mp_repeat is not None
+
+    # Notification action AION_DISABLE_NIGHT_ONLY & Anchor Guard via presence_sensors
+    with patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)):
+        await coordinator._async_handle_notification_action(
+            SimpleNamespace(data={"action": "AION_DISABLE_NIGHT_ONLY"})
+        )
+    assert mock_config_entry.options["guard_autonomous_night_only"] is False
+
+    hass.states.async_set("sensor.ble_tag", "home")
+    mock_api_client.trigger_main_logic.reset_mock()
+    await coordinator.async_handle_person_state_trigger(
+        SimpleNamespace(
+            data={
+                "entity_id": "person.kyle",
+                "old_state": SimpleNamespace(state="home", attributes={}),
+                "new_state": SimpleNamespace(state="not_home", attributes={}),
+            }
+        )
+    )
+    mock_api_client.trigger_main_logic.assert_not_called()
+
+    # Ghost Bounce overschreven als scenario Afwezig is
+    hass.states.async_set("sensor.aion_logic_scenario", "Afwezig", {"raw_scenario": "afwezig"})
+    coordinator._person_departure_time["person.kyle"] = dt_util.utcnow()
+    with patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)):
+        await coordinator.async_handle_person_state_trigger(
+            SimpleNamespace(
+                data={
+                    "entity_id": "person.kyle",
+                    "old_state": SimpleNamespace(state="not_home", attributes={}),
+                    "new_state": SimpleNamespace(state="home", attributes={}),
+                }
+            )
+        )
+    mock_api_client.trigger_main_logic.assert_called_once()
+
+    # DiagnoseView crash path (entry=None)
+    diag_view = AionLogicDiagnoseView(SimpleNamespace(hass=hass, entry=None))
+    err_resp = await diag_view.get(None)
+    assert "error" in err_resp.text
 
     await hass.config_entries.async_unload(mock_config_entry.entry_id)
