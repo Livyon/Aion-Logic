@@ -722,8 +722,17 @@ async def test_ghost_departure_bounce_window_and_entry_delay_fusion(
     hass.states.async_set("person.kyle", "home")
     hass.states.async_set("binary_sensor.voordeur", "off")
     hass.states.async_set("binary_sensor.hal_pir", "off")
+    await hass.async_block_till_done()
     mock_api_client.trigger_main_logic.reset_mock()
     real_sleep = asyncio.sleep
+
+    # 0. Initieel event met old_state=None mag geen AttributeError veroorzaken
+    with patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)):
+        await coordinator.async_handle_person_state_trigger(
+            SimpleNamespace(data={"entity_id": "person.kyle", "old_state": None, "new_state": SimpleNamespace(state="home", attributes={})})
+        )
+        await hass.async_block_till_done()
+    mock_api_client.trigger_main_logic.reset_mock()    
 
     # 1. Ghost Departure zonder anchor -> zet departure time en listener
     await coordinator.async_handle_person_state_trigger(
