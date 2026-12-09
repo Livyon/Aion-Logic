@@ -1,5 +1,6 @@
 """Tests voor de Aion Logic ConfigFlow en OptionsFlow."""
-from unittest.mock import AsyncMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
@@ -9,6 +10,7 @@ from homeassistant.helpers import area_registry as ar, entity_registry as er
 from custom_components.aion_logic.api import ApiAuthError, ApiConnectionError
 from custom_components.aion_logic.const import (
     CONF_ACTIVATION_CODE,
+    CONF_ALARM_PANEL,
     CONF_CENTRAL_VENT,
     CONF_DRIVER_1_NAME,
     CONF_DRIVER_1_NOTIFY,
@@ -21,8 +23,10 @@ from custom_components.aion_logic.const import (
     CONF_ENABLE_HUMIDITY,
     CONF_ENABLE_NIGHT_VENT,
     CONF_GUARD_MODE,
+    CONF_LS_COMING_HOME_SCENE,
     CONF_SAFETY_NET_MODE,
     CONF_SECURITY_NOTIFY,
+    CONF_TRAVEL_SENSOR,
     DOMAIN,
 )
 
@@ -297,3 +301,113 @@ async def test_options_flow_optional_fields_can_be_left_empty(
     res = await hass.config_entries.options.async_configure(step["flow_id"], {})
     assert res["step_id"] == "init"
     assert mock_config_entry.options[CONF_ENERGY_SENSOR] is None
+
+
+async def test_config_flow_edge_cases_and_remaining_steps(
+    hass: HomeAssistant, mock_config_entry
+):
+    """Test overige ConfigFlow/OptionsFlow takken (unknown error, regio, sp_*, suggested_value wipe)."""
+    with patch(
+        "custom_components.aion_logic.config_flow.AionLogicApiClient"
+    ) as mock_client:
+        instance = mock_client.return_value
+        instance.activate_license = AsyncMock(side_effect=RuntimeError("boom"))
+
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        err_res = await hass.config_entries.flow.async_configure(
+            result["flow_id"], user_input={CONF_ACTIVATION_CODE: "KEY"}
+        )
+        assert err_res["errors"] == {"base": "unknown"}
+
+        # Validatie warning pad als validate_connection != valid
+        instance.activate_license = AsyncMock(return_value={"valid": True})
+        instance.validate_connection = AsyncMock(return_value="timeout")
+        ok_step = await hass.config_entries.flow.async_configure(
+            err_res["flow_id"], user_input={CONF_ACTIVATION_CODE: "KEY"}
+        )
+        assert ok_step["step_id"] == "quick_start"
+
+    # OptionsFlow extra takken
+    mock_config_entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(
+        mock_config_entry,
+        options={
+            **mock_config_entry.options,
+            CONF_TRAVEL_SENSOR: "sensor.waze",
+            CONF_LS_COMING_HOME_SCENE: "scene.thuis",
+            CONF_ALARM_PANEL: "alarm_control_panel.huis",
+            "p1_meter_sensor": "sensor.p1",
+            "boiler_entity": "water_heater.boiler",
+            "wall_panel_motion_sensor": "binary_sensor.tablet_pir",
+        },
+    )
+
+    # Test Comfort/Guardian status tekst + non-BE/NL waarschuwing (nl & en)
+    hass.states.async_set("sensor.aion_logic_brain", "Aion Comfort")
+    hass.states.async_set("sensor.aion_guardian", "Aion Comfort")
+    hass.config.country = "DE"
+    try:
+        hass.config.components.add("cloud")
+        hass.data["cloud"] = SimpleNamespace(is_logged_in=True, is_connected=True)
+        for lang in ("nl", "en"):
+            hass.config.language = lang
+            init_res = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+            vo = await hass.config_entries.options.async_configure(
+                init_res["flow_id"], {"next_step_id": "virtual_operator"}
+            )
+            assert vo["step_id"] == "virtual_operator"
+    finally:
+        hass.config.components.discard("cloud")
+        hass.data.pop("cloud", None)
+        hass.config.country = "BE"
+        hass.config.language = "nl"
+
+    async def _open_step(step_id: str):
+        res = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+        return await hass.config_entries.options.async_configure(
+            res["flow_id"], {"next_step_id": step_id}
+        )
+
+    # Resterende setpoints submenus
+    sp_menu = await _open_step("setpoints")
+    for sp_step in ("sp_eetkamer", "sp_keuken", "sp_sk2", "sp_sk3"):
+        sp_form = await hass.config_entries.options.async_configure(
+            sp_menu["flow_id"], {"next_step_id": sp_step}
+        )
+        sp_menu = await hass.config_entries.options.async_configure(sp_form["flow_id"], {})
+        assert sp_menu["step_id"] == "setpoints"
+
+    # Wissen van single-select velden via suggested_value
+    step = await _open_step("entities")
+    await hass.config_entries.options.async_configure(
+        step["flow_id"], {"weather_entity": "weather.home"}
+    )
+    assert mock_config_entry.options[CONF_TRAVEL_SENSOR] is None
+
+    step = await _open_step("lifestyle")
+    await hass.config_entries.options.async_configure(step["flow_id"], {})
+    assert mock_config_entry.options[CONF_LS_COMING_HOME_SCENE] is None
+
+    step = await _open_step("safety")
+    await hass.config_entries.options.async_configure(
+        step["flow_id"], {CONF_GUARD_MODE: "autonomous", CONF_SAFETY_NET_MODE: "away_only"}
+    )
+    assert mock_config_entry.options[CONF_ALARM_PANEL] is None
+
+    step = await _open_step("wall_panel")
+    await hass.config_entries.options.async_configure(
+        step["flow_id"], {"wall_panel_night_brightness": 10}
+    )
+    assert mock_config_entry.options["wall_panel_motion_sensor"] is None
+
+    # Error pad in _async_show_form_step
+    with patch.object(
+        hass.config_entries, "async_update_entry", side_effect=RuntimeError("save err")
+    ):
+        step = await _open_step("fallback")
+        err_form = await hass.config_entries.options.async_configure(
+            step["flow_id"], {"fallback_temp": 18.0}
+        )
+        assert err_form["errors"] == {"base": "unknown"}
