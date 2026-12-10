@@ -29,7 +29,7 @@ from homeassistant.helpers.entity_registry import (
 )
 import homeassistant.util.dt as dt_util
 
-from .const import DOMAIN, CONF_ACTIVATION_CODE, CONF_ENERGY_SENSOR, CONF_ENERGY_TAG, CONF_DRIVER_1_NAME, CONF_DRIVER_1_SENSOR, CONF_DRIVER_1_TRIGGER, CONF_DRIVER_1_NOTIFY, CONF_DRIVER_2_NAME, CONF_DRIVER_2_SENSOR, CONF_DRIVER_2_TRIGGER, CONF_DRIVER_2_NOTIFY, CONF_LS_COMING_HOME_ON, CONF_LS_COMING_HOME_SCENE, CONF_LS_COMING_HOME_BRIGHTNESS, CONF_LS_LEAVING_HOME_OFF, CONF_LS_LEAVING_HOME_SCENE, CONF_LS_NIGHT_OFF, CONF_LS_NIGHT_OFF_SCENE, CONF_LS_NIGHT_ON, CONF_LS_NIGHT_ON_SCENE, CONF_LS_NIGHT_ON_BRIGHTNESS, CONF_LS_MORNING_ON, CONF_LS_MORNING_SCENE, CONF_LS_MORNING_BRIGHTNESS, CONF_LS_SUN_CHECK, CONF_ALARM_PANEL, CONF_DEFENSE_LIGHTS, CONF_DEFENSE_SPEAKERS, CONF_SMOKE_SENSORS, CONF_FIRE_LIGHTS, CONF_FIRE_SHUTTERS, CONF_GUARD_MODE, GUARD_MODE_AUTONOMOUS, GUARD_MODE_MANUAL, GUARD_MODE_DISABLED, CONF_SAFETY_NET_MODE, SAFETY_NET_AWAY_ONLY, SAFETY_NET_AWAY_AND_NIGHT, SAFETY_NET_DISABLED, CONF_SECURITY_NOTIFY, CONF_EMERGENCY_CONTACTS, CONF_ALARM_MSG, CONF_CENTRAL_VENT, CONF_ENABLE_HUMIDITY, CONF_ZONE_VENT, CONF_HUMIDITY_SENSOR, CONF_ENABLE_NIGHT_VENT, CONF_FAMILY_CALENDAR, CONF_EARLY_BIRD_SENSORS, CONF_EARLY_BIRD_WINDOW, GHOST_WINDOW_SECONDS, CONF_PERIMETER_SENSORS, CONF_PERIMETER_COOLDOWN
+from .const import DOMAIN, CONF_ACTIVATION_CODE, CONF_ENERGY_SENSOR, CONF_ENERGY_TAG, CONF_DRIVER_1_NAME, CONF_DRIVER_1_SENSOR, CONF_DRIVER_1_TRIGGER, CONF_DRIVER_1_NOTIFY, CONF_DRIVER_2_NAME, CONF_DRIVER_2_SENSOR, CONF_DRIVER_2_TRIGGER, CONF_DRIVER_2_NOTIFY, CONF_LS_COMING_HOME_ON, CONF_LS_COMING_HOME_SCENE, CONF_LS_COMING_HOME_BRIGHTNESS, CONF_LS_COMING_HOME_AUTO, CONF_LS_LEAVING_HOME_OFF, CONF_LS_LEAVING_HOME_SCENE, CONF_LS_LEAVING_HOME_AUTO, CONF_LS_NIGHT_OFF, CONF_LS_NIGHT_OFF_SCENE, CONF_LS_NIGHT_ON, CONF_LS_NIGHT_ON_SCENE, CONF_LS_NIGHT_ON_BRIGHTNESS, CONF_LS_NIGHT_AUTO, CONF_LS_MORNING_ON, CONF_LS_MORNING_SCENE, CONF_LS_MORNING_BRIGHTNESS, CONF_LS_MORNING_AUTO, CONF_LS_SUN_CHECK, CONF_ALARM_PANEL, CONF_DEFENSE_LIGHTS, CONF_DEFENSE_SPEAKERS, CONF_SMOKE_SENSORS, CONF_FIRE_LIGHTS, CONF_FIRE_SHUTTERS, CONF_GUARD_MODE, GUARD_MODE_AUTONOMOUS, GUARD_MODE_MANUAL, GUARD_MODE_DISABLED, CONF_SAFETY_NET_MODE, SAFETY_NET_AWAY_ONLY, SAFETY_NET_AWAY_AND_NIGHT, SAFETY_NET_DISABLED, CONF_SECURITY_NOTIFY, CONF_EMERGENCY_CONTACTS, CONF_ALARM_MSG, CONF_CENTRAL_VENT, CONF_ENABLE_HUMIDITY, CONF_ZONE_VENT, CONF_HUMIDITY_SENSOR, CONF_ENABLE_NIGHT_VENT, CONF_FAMILY_CALENDAR, CONF_EARLY_BIRD_SENSORS, CONF_EARLY_BIRD_WINDOW, GHOST_WINDOW_SECONDS, CONF_PERIMETER_SENSORS, CONF_PERIMETER_COOLDOWN
 from .api import AionLogicApiClient, ApiAuthError, ApiConnectionError, ApiTimeoutError
 
 _LOGGER = logging.getLogger(__name__)
@@ -113,7 +113,8 @@ class AionLogicCoordinator:
         self.hass = hass
         self.entry = entry
         self.api_client = api_client
-        self.options = entry.options
+        base_data = {k: v for k, v in entry.data.items() if k != CONF_ACTIVATION_CODE}
+        self.options = {**base_data, **entry.options}
         self._listeners = []
         self._entity_registry: EntityRegistry | None = None
         self._is_running = False
@@ -349,7 +350,8 @@ class AionLogicCoordinator:
         self._perimeter_timers = {}
 
     async def update_options(self, new_options: dict) -> None:
-        self.options = new_options
+        base_data = {k: v for k, v in self.entry.data.items() if k != CONF_ACTIVATION_CODE}
+        self.options = {**base_data, **new_options}
         self._needs_sync = True
         self.cleanup_listeners()
         self._last_weather_temp = None 
@@ -973,7 +975,11 @@ class AionLogicCoordinator:
             _LOGGER.debug(f"Listener geregistreerd voor Thermostaten (Manuele Override): {len(climate_sensors)} sensoren.")
             self._listeners.append(async_track_state_change_event(self.hass, list(set(climate_sensors)), async_handle_climate_trigger))        
 
-        self._listeners.append(async_track_time_change(self.hass, self.async_trigger_main_logic, hour=23, minute=0, second=0))
+        try:
+            night_start_obj = dt_util.dt.time.fromisoformat(self.options.get("night_start_time", "23:00:00"))
+        except ValueError:
+            night_start_obj = time(23, 0)
+        self._listeners.append(async_track_time_change(self.hass, self.async_trigger_main_logic, hour=night_start_obj.hour, minute=night_start_obj.minute, second=0))
         self._listeners.append(async_track_time_change(self.hass, self.async_trigger_main_logic, hour=4, minute=59, second=59))
         
         # --- Reminder Triggers (T-5 min) ---
@@ -1098,7 +1104,7 @@ class AionLogicCoordinator:
         _LOGGER.debug(f"Aion Travel Manager: Sensor {entity_id} bevat geen bruikbare numerieke waarde: {state.state}")
         return None
 
-    def _build_main_logic_payload(self, trigger_entity_id: str | None = None) -> dict:
+    def _build_main_logic_payload(self, trigger_entity_id: str | None = None, force_config: bool = False) -> dict:
         """Bouwt de payload voor de Cloud Logic."""
         
         target_prefix = self._boost_window.get("target_prefix", "woonkamer") if self._boost_window else "woonkamer" 
@@ -1117,16 +1123,20 @@ class AionLogicCoordinator:
             "coming_home_on": self.options.get(CONF_LS_COMING_HOME_ON, []),
             "coming_home_brightness": self.options.get(CONF_LS_COMING_HOME_BRIGHTNESS, 100),
             "coming_home_scene": self.options.get(CONF_LS_COMING_HOME_SCENE),
+            "coming_home_auto": self.options.get(CONF_LS_COMING_HOME_AUTO, []),
             "leaving_home_off": self.options.get(CONF_LS_LEAVING_HOME_OFF, []),
             "leaving_home_scene": self.options.get(CONF_LS_LEAVING_HOME_SCENE),
+            "leaving_home_auto": self.options.get(CONF_LS_LEAVING_HOME_AUTO, []),
             "night_off": self.options.get(CONF_LS_NIGHT_OFF, []),
             "night_off_scene": self.options.get(CONF_LS_NIGHT_OFF_SCENE),
             "night_on": self.options.get(CONF_LS_NIGHT_ON, []),
             "night_on_brightness": self.options.get(CONF_LS_NIGHT_ON_BRIGHTNESS, 20),
             "night_on_scene": self.options.get(CONF_LS_NIGHT_ON_SCENE),
+            "night_auto": self.options.get(CONF_LS_NIGHT_AUTO, []),
             "morning_on": self.options.get(CONF_LS_MORNING_ON, []),
             "morning_brightness": self.options.get(CONF_LS_MORNING_BRIGHTNESS, 100),
             "morning_scene": self.options.get(CONF_LS_MORNING_SCENE),
+            "morning_auto": self.options.get(CONF_LS_MORNING_AUTO, []),
             "ls_sun_check": self.options.get(CONF_LS_SUN_CHECK, True)
         }
         config_data["safety"] = {
@@ -1418,7 +1428,7 @@ class AionLogicCoordinator:
         
         # Final Payload
         payload = {
-            "config": config_data, "context": context_data,
+            "context": context_data,
             "sensors": {
                 "systeem_keuze": self.options.get("systeem_keuze_direct", "Ambisense/MyPyllant"),
                 "outdoor_temp": outdoor_temp,
@@ -1454,7 +1464,7 @@ class AionLogicCoordinator:
             payload["sensors"]["boiler_temp"] = self._get_state_attr(boiler, "current_temperature")
             payload["sensors"]["boiler_state"] = self._get_state(boiler)        
         
-        if self._needs_sync:
+        if self._needs_sync or force_config:
             payload["config"] = config_data
             _LOGGER.debug("Aion Logic: Full Config toegevoegd aan payload (Sync Mode).")
 
@@ -1655,6 +1665,8 @@ class AionLogicCoordinator:
 
                 if "entity_id" in data:
                     target_entities = data["entity_id"] if isinstance(data["entity_id"], list) else [data["entity_id"]]
+                elif "entity_id" in action:
+                    target_entities = action["entity_id"] if isinstance(action["entity_id"], list) else [action["entity_id"]]                    
                 elif entity_name_ref:
                     # Zoek in payload maps
                     if entity_name_ref in climate_zones_payload:
@@ -1674,7 +1686,7 @@ class AionLogicCoordinator:
                             target_entities = [entity_name_ref]
 
                 if not target_entities:
-                    if domain == "notify": # Meldingen zonder specifieke entiteit mogen door
+                    if domain in ("notify", "persistent_notification"): # Meldingen zonder specifieke entiteit mogen door
                         await self.hass.services.async_call(domain, service_name, data, blocking=False)
                         executed_count += 1
                     continue
@@ -1705,8 +1717,11 @@ class AionLogicCoordinator:
                         exec_data.pop("setpoint", None)
 
                     # Strip brightness_pct als het doelwit een domme switch is
-                    if ent_id.startswith("switch.") and "brightness_pct" in exec_data:
-                        exec_data.pop("brightness_pct")
+                    if ent_id.startswith("switch."):
+                        if "brightness_pct" in exec_data:
+                            exec_data.pop("brightness_pct")
+                        if exec_domain == "light":
+                            exec_domain = "switch"
 
                     # Smart Valve Check
                     should_act = True
@@ -1722,7 +1737,18 @@ class AionLogicCoordinator:
                                     should_act = False                           
                         elif exec_service in ["turn_on", "turn_off"]:
                             tgt_state = "on" if exec_service == "turn_on" else "off"
-                            if state_obj.state == tgt_state: should_act = False
+                            if state_obj.state == tgt_state:
+                                if (
+                                    exec_service == "turn_on"
+                                    and ent_id.startswith("light.")
+                                    and "brightness_pct" in exec_data
+                                    and state_obj.attributes.get("brightness") is not None
+                                ):
+                                    cur_pct = int((state_obj.attributes.get("brightness") / 255) * 100)
+                                    if abs(cur_pct - int(exec_data["brightness_pct"])) <= 5:
+                                        should_act = False
+                                else:
+                                    should_act = False
                         # --- START MEDIA VALVE (Voorkomt Chromecast STOP errors) ---
                         elif exec_domain == "media_player":
                             if exec_service in ["media_stop", "media_pause"] and state_obj.state not in ["playing", "buffering"]:
@@ -2221,7 +2247,7 @@ class AionLogicCoordinator:
     async def async_check_proactive_start(self, *args):
         if self._boost_window: return 
         try:
-            base = self._build_main_logic_payload()
+            base = self._build_main_logic_payload(force_config=True)
             payload = {
                 "config": base["config"], 
                 "sensors": base["sensors"],
@@ -2236,17 +2262,31 @@ class AionLogicCoordinator:
                     return
                     
                 worst_zone = response.get("worst_zone", "woonkamer")
-                start_dt = time.fromisoformat(t_str)
-                vandaag = dt_util.now().date()
-                start_dt = dt_util.as_local(dt_util.dt.datetime.combine(vandaag, start_dt))
+                now_local = dt_util.now()
+                vandaag = now_local.date()
+                target_str = self.options.get("proactive_target_time", "06:00:00")
+
+                if target_iso := response.get("target_iso"):
+                    target_dt = dt_util.as_local(dt_util.parse_datetime(target_iso))
+                else:
+                    target_dt = dt_util.as_local(dt_util.dt.datetime.combine(vandaag, time.fromisoformat(target_str)))
+                    if target_dt < now_local:
+                        target_dt += timedelta(days=1)
+
+                if start_iso := response.get("calculated_start_iso"):
+                    start_dt = dt_util.as_local(dt_util.parse_datetime(start_iso))
+                else:
+                    start_dt = dt_util.as_local(dt_util.dt.datetime.combine(vandaag, time.fromisoformat(t_str)))
+                    if (start_dt - now_local).total_seconds() > 43200:
+                        start_dt -= timedelta(days=1)
+                    elif (start_dt - now_local).total_seconds() < -43200:
+                        start_dt += timedelta(days=1)
                 
                 # We slaan het verschil op in een variabele
-                tijd_verschil = (start_dt - dt_util.now()).total_seconds()
+                tijd_verschil = (start_dt - now_local).total_seconds()
                 
                 if tijd_verschil <= 0:
-                     target_str = self.options.get("proactive_target_time", "06:00:00")
-                     target_dt = dt_util.as_local(dt_util.dt.datetime.combine(vandaag, time.fromisoformat(target_str)))
-                     
+ 
                      # --- NIEUW: Leg de starttemperatuur vast voor de KOUDSTE ruimte ---
                      start_temp = 18.0 # Fallback
                      
@@ -2279,8 +2319,6 @@ class AionLogicCoordinator:
                 
                 # --- De Exact Timer Patch (Asynchrone Start) ---
                 elif 0 < tijd_verschil <= 300:
-                     target_str = self.options.get("proactive_target_time", "06:00:00")
-                     target_dt = dt_util.as_local(dt_util.dt.datetime.combine(vandaag, time.fromisoformat(target_str)))
                      
                      start_temp = 18.0 # Fallback
                      
@@ -2328,7 +2366,7 @@ class AionLogicCoordinator:
         Dit test: Data verzameling -> Payload bouw -> Cloud Comm -> Response Parsing.
         """
         # 1. Bouw de normale payload zoals het systeem nu draait
-        real_payload = self._build_main_logic_payload()
+        real_payload = self._build_main_logic_payload(force_config=True)
         
         # 2. Pas overrides toe vanuit het Dashboard (Injectie)
         # Bv. Dashboard zegt: "Doe alsof outdoor_temp -5 is"
