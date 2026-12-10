@@ -684,8 +684,11 @@ class AionLogicCoordinator:
             _LOGGER.info("🔕 ALARM: Gebruiker zet alarm uit via notificatie.")
 
             services = []
-            if sec_notify := self.options.get("security_notify_service"):
+            sec_notify = self.options.get("security_notify_service")
+            if isinstance(sec_notify, str):
                 services.extend([s.strip() for s in sec_notify.split(',') if s.strip()])
+            elif isinstance(sec_notify, list):
+                services.extend([str(s).strip() for s in sec_notify if s and str(s).strip()])                
             # Ook hier drivers eruit gehaald voor het netjes wissen van notificaties
             
             for svc in set(services):
@@ -1843,8 +1846,31 @@ class AionLogicCoordinator:
             
         # --- 1. PRIORITY FAST-TRACK & DEBOUNCE ---
         is_presence_trigger = trigger_entity_id and (trigger_entity_id.startswith("person.") or trigger_entity_id.startswith("device_tracker."))
+        is_priority_security_trigger = False
+        if trigger_entity_id and not is_presence_trigger:
+            if (
+                trigger_entity_id in self.options.get(CONF_SMOKE_SENSORS, [])
+                or trigger_entity_id == self.options.get(CONF_ALARM_PANEL)
+                or trigger_entity_id in self.options.get(CONF_PERIMETER_SENSORS, [])
+                or any(k in trigger_entity_id for k in ("guard_pause", "guard_master", "safety_net"))
+            ):
+                is_priority_security_trigger = True
+            else:
+                for key, zone_cfg in self.options.items():
+                    if (key.startswith("area_") or key.startswith("zone_")) and isinstance(zone_cfg, dict):
+                        if trigger_entity_id in zone_cfg.get("window_sensors", []):
+                            is_priority_security_trigger = True
+                            break
+                        if (
+                            (zone_cfg.get("enable_safety_net", False) or zone_cfg.get("is_night_origin", False))
+                            and trigger_entity_id in zone_cfg.get("motion_sensors", [])
+                        ):
+                            is_priority_security_trigger = True
+                            break        
         if is_presence_trigger:
             _LOGGER.debug(f"🏃 PRIORITY 1: Thuiskomst ({trigger_entity_id}) passeert de debounce!")
+        elif is_priority_security_trigger:
+            _LOGGER.debug(f"PRIORITY 1: Beveiligings-/veiligheidstrigger ({trigger_entity_id}) passeert de debounce.")            
         else:
             self._debounce_counter = getattr(self, "_debounce_counter", 0) + 1
             current_counter = self._debounce_counter
