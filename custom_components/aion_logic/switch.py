@@ -84,6 +84,12 @@ class AionLogicPauseSwitch(AionLogicInternalSwitch):
         super().__init__(entry, switch_type, name, icon, description)
         self._timer_remove = None
 
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if self._attr_is_on:
+            _LOGGER.info("Aion Guard Pauze hersteld als actief na herstart; 15-minuten auto-off timer hervat.")
+            self._timer_remove = async_call_later(self.hass, 900, self._async_timer_finished)
+    
     async def async_turn_on(self, **kwargs):
         self._attr_is_on = True
         self.async_write_ha_state()
