@@ -1190,3 +1190,62 @@ async def test_coordinator_remaining_branches_payload_and_actions(
     assert "error" in err_resp.text
 
     await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_wave1_alarm_dismiss_list_and_security_debounce_bypass(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Wave 1 regressietest: AION_ALARM_DISMISS met list-notify en security debounce bypass."""
+    coordinator = await _setup_aion(
+        hass,
+        mock_config_entry,
+        options={
+            CONF_SECURITY_NOTIFY: ["notify.mobile_app_kyle"],
+            CONF_SMOKE_SENSORS: ["binary_sensor.rook_hal"],
+            "area_wk": {
+                "zone_name": "Woonkamer",
+                "window_sensors": ["binary_sensor.raam_wk"],
+                "motion_sensors": ["binary_sensor.pir_wk"],
+                "enable_safety_net": True,
+            },
+        },
+    )
+    notify_calls = async_mock_service(hass, "notify", "mobile_app_kyle")
+    ent_reg = er.async_get(hass)
+    pause_id = ent_reg.async_get_entity_id(
+        "switch", DOMAIN, f"{mock_config_entry.entry_id}_guard_pause"
+    )
+
+    real_sleep = asyncio.sleep
+    with patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)):
+        await coordinator._async_handle_notification_action(
+            SimpleNamespace(data={"action": "AION_ALARM_DISMISS"})
+        )
+        await hass.async_block_till_done()
+
+    assert len(notify_calls) == 1
+    assert hass.states.get(pause_id).state == "on"
+    await hass.services.async_call("switch", "turn_off", {"entity_id": pause_id}, blocking=True)
+
+    # Security triggers moeten _debounce_counter ongemoeid laten (bypass)
+    counter_before = getattr(coordinator, "_debounce_counter", 0)
+    mock_api_client.trigger_main_logic.reset_mock()
+    hass.states.async_set("binary_sensor.pir_wk", "on")
+    with patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)):
+        await coordinator.async_trigger_main_logic(
+            SimpleNamespace(
+                data={"entity_id": "binary_sensor.rook_hal", "new_state": SimpleNamespace(state="on")}
+            )
+        )
+        await coordinator.async_trigger_main_logic(
+            SimpleNamespace(
+                data={"entity_id": "binary_sensor.pir_wk", "new_state": SimpleNamespace(state="on")}
+            )
+        )
+        await hass.async_block_till_done()
+
+    assert getattr(coordinator, "_debounce_counter", 0) == counter_before
+    sent_triggers = [c[0][0]["context"]["trigger_entity_id"] for c in mock_api_client.trigger_main_logic.call_args_list]
+    assert "binary_sensor.rook_hal" in sent_triggers
+    assert "binary_sensor.pir_wk" in sent_triggers
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
