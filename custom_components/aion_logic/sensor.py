@@ -123,7 +123,9 @@ class AionLogicLearningSensor(SensorEntity, RestoreEntity):
         if "Comfort" in data.get("feedback_message", ""):
             self._attr_native_value = "Aion Comfort"
         else:
-            self._attr_native_value = f"Geoptimaliseerd ({data.get('timestamp')[11:16]})"
+            ts = str(data.get("timestamp") or "")
+            time_part = ts[11:16] if len(ts) >= 16 else "--:--"
+            self._attr_native_value = f"Geoptimaliseerd ({time_part})"
             
         self._attr_extra_state_attributes = {
             "old_mpd": data.get("old_mpd", self._attr_extra_state_attributes.get("old_mpd")),
@@ -141,7 +143,7 @@ class AionLogicLearningSensor(SensorEntity, RestoreEntity):
         if (last_state := await self.async_get_last_state()) is not None:
             if last_state.state not in (STATE_UNKNOWN, STATE_UNAVAILABLE):
                 self._attr_native_value = last_state.state
-                self._attr_extra_state_attributes = last_state.attributes
+                self._attr_extra_state_attributes = dict(last_state.attributes)
                 _LOGGER.debug(f"Aion Logic Brain geheugen hersteld: {self._attr_native_value}")
         self.async_on_remove(self.hass.bus.async_listen("aion_logic_learning_update", self._async_handle_learning))
 
@@ -291,8 +293,10 @@ class AionLogicGuardianSensor(SensorEntity):
 
         if mode == GUARD_MODE_MANUAL:
             if self._get_switch_state("guard_master"):
+                raw_scen_attr = (self._scenario_sensor.extra_state_attributes or {}).get("raw_scenario")
+                current_scenario = str(raw_scen_attr or self._scenario_sensor.native_value).lower()                
                 should_arm = True
-                mode_label = "Manueel"
+                mode_label = "ALARM" if ("alarm" in current_scenario or "gevaar" in current_scenario) else "Manueel"
             else:
                 self._set_state("Stand-by", "safe", "Handmatig uitgeschakeld")
                 return
@@ -325,7 +329,10 @@ class AionLogicGuardianSensor(SensorEntity):
             raw_scen_attr = (self._scenario_sensor.extra_state_attributes or {}).get("raw_scenario")
             current_scenario = str(raw_scen_attr or self._scenario_sensor.native_value).lower()                
 
-            if not is_occupied:
+            if "alarm" in current_scenario or "gevaar" in current_scenario:
+                should_arm = True
+                mode_label = "ALARM"
+            elif not is_occupied:
                 is_night_only = options.get("guard_autonomous_night_only", False)
 
                 sun_state = self.hass.states.get("sun.sun")
@@ -347,10 +354,6 @@ class AionLogicGuardianSensor(SensorEntity):
                 if "nacht" in current_scenario:
                     should_arm = True
                     mode_label = "Nacht"
-
-                elif "alarm" in current_scenario or "gevaar" in current_scenario:
-                    should_arm = True
-                    mode_label = "ALARM"
 
         # 4. STATUS WEERGAVE (Cloud is leidend voor detectie)
         if should_arm:
