@@ -536,3 +536,62 @@ async def test_guardian_all_branches_and_device_tracker_edge_cases(
             assert reloaded.AionTagTracker(hass, "e1", "sensor.t").mac_address is None
     finally:
         importlib.reload(dt_mod)
+
+
+async def test_wave1_pause_restore_timer_guardian_away_alarm_and_brain_readonly(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Wave 1 regressietest: Pause restore auto-off, Guardian GEVAAR bij afwezigheid, Brain ReadOnlyDict."""
+    hass.states.async_set("person.kyle", "not_home")
+    await _setup_aion(hass, mock_config_entry)
+    ent_reg = er.async_get(hass)
+    pause_id = ent_reg.async_get_entity_id(
+        "switch", DOMAIN, f"{mock_config_entry.entry_id}_guard_pause"
+    )
+    brain_id = ent_reg.async_get_entity_id(
+        "sensor", DOMAIN, f"{mock_config_entry.entry_id}_learning_status"
+    )
+    guardian_id = ent_reg.async_get_entity_id(
+        "sensor", DOMAIN, f"{mock_config_entry.entry_id}_guardian_status"
+    )
+    master_id = ent_reg.async_get_entity_id(
+        "switch", DOMAIN, f"{mock_config_entry.entry_id}_guard_master"
+    )
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+    # Herstel pause als 'on' en brain als 'Aion Comfort' (ReadOnlyDict attributes)
+    mock_restore_cache(
+        hass,
+        [
+            State(pause_id, "on"),
+            State(brain_id, "Aion Comfort", {"feedback_message": "Aion Comfort (AI Uitgeschakeld)"}),
+        ],
+    )
+    await _setup_aion(hass, mock_config_entry)
+    assert hass.states.get(pause_id).state == "on"
+
+    # Na 15m moet herstelde pauze automatisch uitgaan
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=15, seconds=1))
+    await hass.async_block_till_done()
+    assert hass.states.get(pause_id).state == "off"
+
+    # Brain active_keepalive na restore mag geen ReadOnlyDict TypeError geven; ontbrekende timestamp geeft --:--
+    hass.bus.async_fire("aion_logic_learning_update", {"status": "active_keepalive", "new_mpd": 30.0, "timestamp": "2026-12-10T06:00:00"})
+    await hass.async_block_till_done()
+    assert hass.states.get(brain_id).state == "In Afwachting"
+    hass.bus.async_fire("aion_logic_learning_update", {"feedback_message": "Klaar", "new_mpd": 29.0, "timestamp": None})
+    await hass.async_block_till_done()
+    assert hass.states.get(brain_id).state == "Geoptimaliseerd (--:--)"
+
+    # Guardian moet GEVAAR! tonen tijdens afwezigheid (autonomous) en in manual mode met master ON
+    hass.bus.async_fire("aion_logic_scenario_update", {"scenario": "INBRAAK ALARM", "raw_scenario": "inbraak_alarm"})
+    await hass.async_block_till_done()
+    assert hass.states.get(guardian_id).state == "GEVAAR!"
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+    await _setup_aion(hass, mock_config_entry, options={CONF_GUARD_MODE: GUARD_MODE_MANUAL})
+    await hass.services.async_call("switch", "turn_on", {"entity_id": master_id}, blocking=True)
+    hass.bus.async_fire("aion_logic_scenario_update", {"scenario": "INBRAAK ALARM", "raw_scenario": "inbraak_alarm"})
+    await hass.async_block_till_done()
+    assert hass.states.get(guardian_id).state == "GEVAAR!"
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
