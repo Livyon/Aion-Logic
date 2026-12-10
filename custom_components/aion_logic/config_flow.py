@@ -332,8 +332,13 @@ class AionLogicConfigFlow(ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             self._collected_data.update(user_input)
+            initial_options = {
+                k: v for k, v in self._collected_data.items() if k != CONF_ACTIVATION_CODE
+            }            
             # Hier creëren we de daadwerkelijke integratie met alle verzamelde data
-            return self.async_create_entry(title="Aion Logic", data=self._collected_data)
+            return self.async_create_entry(
+                title="Aion Logic", data=self._collected_data, options=initial_options
+            )
         
         schema = vol.Schema({
             vol.Required("weather_entity"): selector.EntitySelector({"domain": "weather"}),
