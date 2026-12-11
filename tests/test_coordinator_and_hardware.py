@@ -771,15 +771,18 @@ async def test_ghost_departure_bounce_window_and_entry_delay_fusion(
     assert "binary_sensor.voordeur" in coordinator._window_timers
 
     # 3. Armed Level 2 Sensor Fusion + Entry Delay
-    hass.states.async_set("person.kyle", "not_home")
-    hass.states.async_set("binary_sensor.hal_pir", "on")
     with (
         patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)),
         patch.object(coordinator, "_async_extract_camera_media", AsyncMock(return_value="b64img")),
     ):
+        hass.states.async_set("person.kyle", "not_home")
+        hass.states.async_set("binary_sensor.hal_pir", "on")
+        await hass.async_block_till_done()
+        mock_api_client.trigger_main_logic.reset_mock()        
         await coordinator.async_trigger_main_logic(
             SimpleNamespace(data={"entity_id": "binary_sensor.voordeur", "new_state": SimpleNamespace(state="on")})
         )
+        await hass.async_block_till_done()        
     sent_payload = mock_api_client.trigger_main_logic.call_args[0][0]
     assert sent_payload["sensors"]["level_2_intrusion"] is True
     assert sent_payload["sensors"]["camera_reflex"]["base64_image"] == "b64img"
@@ -1226,21 +1229,19 @@ async def test_wave1_alarm_dismiss_list_and_security_debounce_bypass(
 
     assert len(notify_calls) == 1
     assert hass.states.get(pause_id).state == "on"
-    await hass.services.async_call("switch", "turn_off", {"entity_id": pause_id}, blocking=True)
 
-    # Security triggers moeten _debounce_counter ongemoeid laten (bypass)
-    counter_before = getattr(coordinator, "_debounce_counter", 0)
-    mock_api_client.trigger_main_logic.reset_mock()
-    hass.states.async_set("binary_sensor.pir_wk", "on")
     with patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)):
+        await hass.services.async_call("switch", "turn_off", {"entity_id": pause_id}, blocking=True)
+        await hass.async_block_till_done()
+
+        # Security triggers moeten _debounce_counter ongemoeid laten (bypass)
+        counter_before = getattr(coordinator, "_debounce_counter", 0)
+        mock_api_client.trigger_main_logic.reset_mock()
+        hass.states.async_set("binary_sensor.pir_wk", "on")
+        await hass.async_block_till_done()        
         await coordinator.async_trigger_main_logic(
             SimpleNamespace(
                 data={"entity_id": "binary_sensor.rook_hal", "new_state": SimpleNamespace(state="on")}
-            )
-        )
-        await coordinator.async_trigger_main_logic(
-            SimpleNamespace(
-                data={"entity_id": "binary_sensor.pir_wk", "new_state": SimpleNamespace(state="on")}
             )
         )
         await hass.async_block_till_done()
