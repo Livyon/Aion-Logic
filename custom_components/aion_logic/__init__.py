@@ -2016,7 +2016,7 @@ class AionLogicCoordinator:
 
         wait_cycles = 0
         is_presence = trigger_entity_id and (trigger_entity_id.startswith("person.") or trigger_entity_id.startswith("device_tracker."))
-        max_cycles = 120 if is_presence else 20
+        max_cycles = 120 if (is_presence or is_priority_security_trigger) else 20
         while self._is_running and wait_cycles < max_cycles:
             await asyncio.sleep(0.5)
             wait_cycles += 1
