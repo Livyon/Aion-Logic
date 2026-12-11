@@ -21,7 +21,7 @@ from .const import (
     GUARD_MODE_DISABLED
 )
 
-_LOGGER = logging.getLogger(__name__)
+_LOGGER = logging.getLogger(__name__)  
 ASSET_URL_PREFIX = f"/{DOMAIN}_assets"
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
