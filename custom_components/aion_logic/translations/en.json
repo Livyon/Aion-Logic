@@ -159,6 +159,7 @@
                 "title": "Safety & Active Guardian",
                 "description": "{warning_text}Configure your alarm and security features here.",
                 "data": {
+                    "guard_mode": "Guard Mode (Autonomous / Manual / Disabled)",
                     "enable_native_guard": "🛡️ Native Guard: Auto-secure when away (Uses window sensors)",
                     "enable_native_night_guard": "🌙 Sleep Guard: Secure windows during 'Night' scenarios (while you sleep)",
                     "guard_autonomous_night_only": "🌙 Night-Only (Automatic alarm ignores daytime absence)",
@@ -273,6 +274,84 @@
                     "temp_kantoor_nacht_koud": "Night: Cold",
                     "temp_kantoor_nacht_mild_warm": "Night: Mild/Warm"
                 }
+            },
+            "sp_badkamer": {
+                "title": "Profile: Bathroom",
+                "data": {
+                    "temp_badkamer_afwezig": "Away",
+                    "temp_badkamer_voorverwarming": "Preheating",
+                    "temp_badkamer_dag_fris": "Day: Cool",
+                    "temp_badkamer_dag_koud": "Day: Cold",
+                    "temp_badkamer_dag_mild_warm": "Day: Mild/Warm",
+                    "temp_badkamer_nacht_fris": "Night: Cool",
+                    "temp_badkamer_nacht_koud": "Night: Cold",
+                    "temp_badkamer_nacht_mild_warm": "Night: Mild/Warm"
+                }
+            },
+            "sp_keuken": {
+                "title": "Profile: Kitchen",
+                "data": {
+                    "temp_keuken_afwezig": "Away",
+                    "temp_keuken_voorverwarming": "Preheating",
+                    "temp_keuken_dag_fris": "Day: Cool",
+                    "temp_keuken_dag_koud": "Day: Cold",
+                    "temp_keuken_dag_mild_warm": "Day: Mild/Warm",
+                    "temp_keuken_nacht_fris": "Night: Cool",
+                    "temp_keuken_nacht_koud": "Night: Cold",
+                    "temp_keuken_nacht_mild_warm": "Night: Mild/Warm"
+                }
+            },
+            "sp_berging": {
+                "title": "Profile: Utility Room / Other",
+                "data": {
+                    "temp_berging_afwezig": "Away",
+                    "temp_berging_voorverwarming": "Preheating",
+                    "temp_berging_dag_fris": "Day: Cool",
+                    "temp_berging_dag_koud": "Day: Cold",
+                    "temp_berging_dag_mild_warm": "Day: Mild/Warm",
+                    "temp_berging_nacht_fris": "Night: Cool",
+                    "temp_berging_nacht_koud": "Night: Cold",
+                    "temp_berging_nacht_mild_warm": "Night: Mild/Warm"
+                }
+            },
+            "sp_sk1": {
+                "title": "Profile: Bedroom 1",
+                "data": {
+                    "temp_slaapkamer_1_afwezig": "Away",
+                    "temp_slaapkamer_1_voorverwarming": "Preheating",
+                    "temp_slaapkamer_1_dag_fris": "Day: Cool",
+                    "temp_slaapkamer_1_dag_koud": "Day: Cold",
+                    "temp_slaapkamer_1_dag_mild_warm": "Day: Mild/Warm",
+                    "temp_slaapkamer_1_nacht_fris": "Night: Cool",
+                    "temp_slaapkamer_1_nacht_koud": "Night: Cold",
+                    "temp_slaapkamer_1_nacht_mild_warm": "Night: Mild/Warm"
+                }
+            },
+            "sp_sk2": {
+                "title": "Profile: Bedroom 2",
+                "data": {
+                    "temp_slaapkamer_2_afwezig": "Away",
+                    "temp_slaapkamer_2_voorverwarming": "Preheating",
+                    "temp_slaapkamer_2_dag_fris": "Day: Cool",
+                    "temp_slaapkamer_2_dag_koud": "Day: Cold",
+                    "temp_slaapkamer_2_dag_mild_warm": "Day: Mild/Warm",
+                    "temp_slaapkamer_2_nacht_fris": "Night: Cool",
+                    "temp_slaapkamer_2_nacht_koud": "Night: Cold",
+                    "temp_slaapkamer_2_nacht_mild_warm": "Night: Mild/Warm"
+                }
+            },
+            "sp_sk3": {
+                "title": "Profile: Bedroom 3",
+                "data": {
+                    "temp_slaapkamer_3_afwezig": "Away",
+                    "temp_slaapkamer_3_voorverwarming": "Preheating",
+                    "temp_slaapkamer_3_dag_fris": "Day: Cool",
+                    "temp_slaapkamer_3_dag_koud": "Day: Cold",
+                    "temp_slaapkamer_3_dag_mild_warm": "Day: Mild/Warm",
+                    "temp_slaapkamer_3_nacht_fris": "Night: Cool",
+                    "temp_slaapkamer_3_nacht_koud": "Night: Cold",
+                    "temp_slaapkamer_3_nacht_mild_warm": "Night: Mild/Warm"
+                }                
             }
         },
         "error": {
