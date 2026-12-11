@@ -160,6 +160,7 @@
                 "title": "Lokaal Alarm & Veiligheid",
                 "description": "{warning_text}Configureer hier uw lokale alarm (hardware, sirenes, brand).",
                 "data": {
+                    "guard_mode": "Guard Modus (Autonoom / Manueel / Uitgeschakeld)",
                     "enable_native_guard": "🛡️ Native Guard: Automatisch beveiligen bij afwezigheid (Gebruikt raamsensoren)",
                     "enable_native_night_guard": "🌙 Sleep Guard: Ramen beveiligen tijdens 'Nacht' scenario's (terwijl u slaapt)",
                     "guard_autonomous_night_only": "🌙 Night-Only (Automatisch alarm negeert afwezigheid overdag)",
