@@ -71,6 +71,14 @@ async def test_sensors_scenario_and_guardian_license_lock(
     assert hass.states.get(scenario_id).state == "Thuis - Avond"
     assert hass.states.get(bg_id).state == f"/{DOMAIN}_assets/thuis-avond.jpg"
 
+    hass.bus.async_fire("aion_logic_scenario_update", {"scenario": "Nacht Warmup", "raw_scenario": "nacht_warmup"})
+    await hass.async_block_till_done()
+    assert hass.states.get(bg_id).state == f"/{DOMAIN}_assets/nacht_warmup.jpg"
+
+    hass.bus.async_fire("aion_logic_scenario_update", {"scenario": "Early Woke Up", "raw_scenario": "early_woke_up"})
+    await hass.async_block_till_done()
+    assert hass.states.get(bg_id).state == f"/{DOMAIN}_assets/early_woke_up.jpg"
+    
     # Licentie lock naar Comfort
     hass.bus.async_fire(
         "aion_logic_security_update",
