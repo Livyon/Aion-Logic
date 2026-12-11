@@ -274,6 +274,84 @@
                     "temp_kantoor_nacht_koud": "Nacht: Koud",
                     "temp_kantoor_nacht_mild_warm": "Nacht: Mild/Warm"
                 }
+            },
+            "sp_badkamer": {
+                "title": "Profiel: Badkamer",
+                "data": {
+                    "temp_badkamer_afwezig": "Afwezig",
+                    "temp_badkamer_voorverwarming": "Voorverwarming",
+                    "temp_badkamer_dag_fris": "Dag: Fris",
+                    "temp_badkamer_dag_koud": "Dag: Koud",
+                    "temp_badkamer_dag_mild_warm": "Dag: Mild/Warm",
+                    "temp_badkamer_nacht_fris": "Nacht: Fris",
+                    "temp_badkamer_nacht_koud": "Nacht: Koud",
+                    "temp_badkamer_nacht_mild_warm": "Nacht: Mild/Warm"
+                }
+            },
+            "sp_keuken": {
+                "title": "Profiel: Keuken",
+                "data": {
+                    "temp_keuken_afwezig": "Afwezig",
+                    "temp_keuken_voorverwarming": "Voorverwarming",
+                    "temp_keuken_dag_fris": "Dag: Fris",
+                    "temp_keuken_dag_koud": "Dag: Koud",
+                    "temp_keuken_dag_mild_warm": "Dag: Mild/Warm",
+                    "temp_keuken_nacht_fris": "Nacht: Fris",
+                    "temp_keuken_nacht_koud": "Nacht: Koud",
+                    "temp_keuken_nacht_mild_warm": "Nacht: Mild/Warm"
+                }
+            },
+            "sp_berging": {
+                "title": "Profiel: Berging / Overig",
+                "data": {
+                    "temp_berging_afwezig": "Afwezig",
+                    "temp_berging_voorverwarming": "Voorverwarming",
+                    "temp_berging_dag_fris": "Dag: Fris",
+                    "temp_berging_dag_koud": "Dag: Koud",
+                    "temp_berging_dag_mild_warm": "Dag: Mild/Warm",
+                    "temp_berging_nacht_fris": "Nacht: Fris",
+                    "temp_berging_nacht_koud": "Nacht: Koud",
+                    "temp_berging_nacht_mild_warm": "Nacht: Mild/Warm"
+                }
+            },
+            "sp_sk1": {
+                "title": "Profiel: Slaapkamer 1",
+                "data": {
+                    "temp_slaapkamer_1_afwezig": "Afwezig",
+                    "temp_slaapkamer_1_voorverwarming": "Voorverwarming",
+                    "temp_slaapkamer_1_dag_fris": "Dag: Fris",
+                    "temp_slaapkamer_1_dag_koud": "Dag: Koud",
+                    "temp_slaapkamer_1_dag_mild_warm": "Dag: Mild/Warm",
+                    "temp_slaapkamer_1_nacht_fris": "Nacht: Fris",
+                    "temp_slaapkamer_1_nacht_koud": "Nacht: Koud",
+                    "temp_slaapkamer_1_nacht_mild_warm": "Nacht: Mild/Warm"
+                }
+            },
+            "sp_sk2": {
+                "title": "Profiel: Slaapkamer 2",
+                "data": {
+                    "temp_slaapkamer_2_afwezig": "Afwezig",
+                    "temp_slaapkamer_2_voorverwarming": "Voorverwarming",
+                    "temp_slaapkamer_2_dag_fris": "Dag: Fris",
+                    "temp_slaapkamer_2_dag_koud": "Dag: Koud",
+                    "temp_slaapkamer_2_dag_mild_warm": "Dag: Mild/Warm",
+                    "temp_slaapkamer_2_nacht_fris": "Nacht: Fris",
+                    "temp_slaapkamer_2_nacht_koud": "Nacht: Koud",
+                    "temp_slaapkamer_2_nacht_mild_warm": "Nacht: Mild/Warm"
+                }
+            },
+            "sp_sk3": {
+                "title": "Profiel: Slaapkamer 3",
+                "data": {
+                    "temp_slaapkamer_3_afwezig": "Afwezig",
+                    "temp_slaapkamer_3_voorverwarming": "Voorverwarming",
+                    "temp_slaapkamer_3_dag_fris": "Dag: Fris",
+                    "temp_slaapkamer_3_dag_koud": "Dag: Koud",
+                    "temp_slaapkamer_3_dag_mild_warm": "Dag: Mild/Warm",
+                    "temp_slaapkamer_3_nacht_fris": "Nacht: Fris",
+                    "temp_slaapkamer_3_nacht_koud": "Nacht: Koud",
+                    "temp_slaapkamer_3_nacht_mild_warm": "Nacht: Mild/Warm"
+                }                
             }
         },
         "error": {
