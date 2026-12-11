@@ -221,10 +221,11 @@ async def test_local_switch_strips_brightness_and_translates_fan(
     await hass.async_block_till_done()
 
     assert executed == 2
-    assert len(light_calls) == 1
-    assert "brightness_pct" not in light_calls[0].data
-    assert len(switch_calls) == 1
-    assert switch_calls[0].data["entity_id"] == "switch.badkamer_fan"
+    assert len(light_calls) == 0
+    assert len(switch_calls) == 2
+    assert switch_calls[0].data["entity_id"] == "switch.hal_lamp"
+    assert "brightness_pct" not in switch_calls[0].data
+    assert switch_calls[1].data["entity_id"] == "switch.badkamer_fan"
     await hass.config_entries.async_unload(mock_config_entry.entry_id)
 
 
@@ -1248,4 +1249,76 @@ async def test_wave1_alarm_dismiss_list_and_security_debounce_bypass(
     sent_triggers = [c[0][0]["context"]["trigger_entity_id"] for c in mock_api_client.trigger_main_logic.call_args_list]
     assert "binary_sensor.rook_hal" in sent_triggers
     assert "binary_sensor.pir_wk" in sent_triggers
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_wave2_onboarding_delta_sync_actions_and_midnight_proactive(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Wave 2 regressietest: Quick Start fallback, delta-sync, persistent_notification, brightness valve, midnight rollover."""
+    mock_config_entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(mock_config_entry, options={})
+    coordinator = await _setup_aion(hass, mock_config_entry)
+
+    # Quick Start fallback vanuit entry.data zonder activation_code
+    assert coordinator.options["weather_entity"] == "weather.home"
+    assert coordinator.options["person_entities"] == ["person.kyle"]
+    assert "activation_code" not in coordinator.options
+
+    # Delta-sync: na initiele sync zit 'config' niet meer in standaard payload, wel met force_config=True
+    assert "config" not in coordinator._build_main_logic_payload()
+    assert "config" in coordinator._build_main_logic_payload(force_config=True)
+
+    # persistent_notification zonder entity_id, top-level entity_id fallback en Smart Valve brightness dimmen
+    hass.states.async_set("light.woonkamer", "on", {"brightness": 255})
+    hass.states.async_set("fan.badkamer", "off")
+    pn_calls = async_mock_service(hass, "persistent_notification", "create")
+    ha_on_calls = async_mock_service(hass, "homeassistant", "turn_on")
+    fan_calls = async_mock_service(hass, "fan", "set_percentage")
+
+    executed = await coordinator._execute_actions_locked(
+        [
+            {"service": "persistent_notification.create", "entity": "notification", "data": {"title": "Raam", "message": "Open"}},
+            {"service": "fan.set_percentage", "entity_id": "fan.badkamer", "data": {"percentage": 80}},
+            {"service": "homeassistant.turn_on", "data": {"entity_id": "light.woonkamer", "brightness_pct": 20}},
+            {"service": "homeassistant.turn_on", "data": {"entity_id": "light.woonkamer", "brightness_pct": 98}},
+        ],
+        {},
+    )
+    assert executed == 3
+    assert len(pn_calls) == 1
+    assert len(fan_calls) == 1
+    assert len(ha_on_calls) == 1
+    assert ha_on_calls[0].data["brightness_pct"] == 20
+
+    # Proactive start met ISO timestamps over middernacht
+    now_local = dt_util.now()
+    start_iso = (now_local - timedelta(minutes=1)).isoformat()
+    target_iso = (now_local + timedelta(hours=2)).isoformat()
+    mock_api_client.trigger_proactive_start = AsyncMock(
+        return_value={
+            "calculated_start_time": (now_local - timedelta(minutes=1)).strftime("%H:%M:%S"),
+            "calculated_start_iso": start_iso,
+            "target_iso": target_iso,
+            "worst_zone": "woonkamer",
+        }
+    )
+    real_sleep = asyncio.sleep
+    with patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)):
+        await coordinator.async_check_proactive_start()
+    assert coordinator._boost_window is not None
+    assert coordinator._boost_window["end"] > now_local
+    coordinator._boost_window = None
+
+    # Middernacht rollover fallback zonder ISO (00:05 nu, 23:30 start gisteren -> direct starten)
+    fake_after_midnight = now_local.replace(hour=0, minute=5, second=0, microsecond=0)
+    mock_api_client.trigger_proactive_start = AsyncMock(
+        return_value={"calculated_start_time": "23:30:00", "worst_zone": "woonkamer"}
+    )
+    with (
+        patch("custom_components.aion_logic.dt_util.now", return_value=fake_after_midnight),
+        patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)),
+    ):
+        await coordinator.async_check_proactive_start()
+    assert coordinator._boost_window is not None
     await hass.config_entries.async_unload(mock_config_entry.entry_id)
