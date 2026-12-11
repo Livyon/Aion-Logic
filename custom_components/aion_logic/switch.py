@@ -23,7 +23,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
     """Zet de Aion Logic switches op."""
     entities = []
 
-    # 1. De originele v2.2 switches
+    # 1. De originele v2.2 switches   
     entities.append(AionLogicInternalSwitch(
         entry, SWITCH_COMING_HOME, "Aion Coming Home", "mdi:car-convertible", 
         "Schakel in als u naar huis vertrekt."
