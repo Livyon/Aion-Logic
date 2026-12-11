@@ -6,7 +6,7 @@ from typing import Any, Dict
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.config_entries import ConfigFlow, ConfigEntry, OptionsFlow
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import selector, area_registry, entity_registry
+from homeassistant.helpers import selector, area_registry, device_registry, entity_registry
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import DOMAIN, CONF_ACTIVATION_CODE, CONF_ENERGY_SENSOR, CONF_ENERGY_TAG, CONF_DRIVER_1_NAME, CONF_DRIVER_1_SENSOR, CONF_DRIVER_1_TRIGGER, CONF_DRIVER_1_NOTIFY, CONF_DRIVER_2_NAME, CONF_DRIVER_2_SENSOR, CONF_DRIVER_2_TRIGGER, CONF_DRIVER_2_NOTIFY, CONF_LS_COMING_HOME_ON, CONF_LS_COMING_HOME_AUTO, CONF_LS_COMING_HOME_SCENE, CONF_LS_COMING_HOME_BRIGHTNESS, CONF_LS_LEAVING_HOME_OFF, CONF_LS_LEAVING_HOME_AUTO, CONF_LS_LEAVING_HOME_SCENE, CONF_LS_NIGHT_OFF, CONF_LS_NIGHT_OFF_SCENE, CONF_LS_NIGHT_ON, CONF_LS_NIGHT_ON_SCENE, CONF_LS_NIGHT_ON_BRIGHTNESS, CONF_LS_NIGHT_AUTO, CONF_LS_MORNING_ON, CONF_LS_MORNING_SCENE, CONF_LS_MORNING_BRIGHTNESS, CONF_LS_MORNING_AUTO, CONF_LS_SUN_CHECK, CONF_DEFENSE_LIGHTS, CONF_DEFENSE_SPEAKERS, CONF_FIRE_LIGHTS, CONF_FIRE_SHUTTERS, CONF_ALARM_MSG, CONF_GUARD_MODE, GUARD_MODE_AUTONOMOUS, GUARD_MODE_MANUAL, GUARD_MODE_DISABLED, CONF_SAFETY_NET_MODE, SAFETY_NET_AWAY_ONLY, SAFETY_NET_AWAY_AND_NIGHT, SAFETY_NET_DISABLED, CONF_ALARM_PANEL, CONF_SMOKE_SENSORS, CONF_SECURITY_NOTIFY, CONF_EMERGENCY_CONTACTS, CONF_CENTRAL_VENT, CONF_ENABLE_HUMIDITY, CONF_ENABLE_NIGHT_VENT, CONF_ZONE_VENT, CONF_HUMIDITY_SENSOR, CONF_FAMILY_CALENDAR, CONF_TRAVEL_SENSOR, CONF_DRIVER_OUTDOOR_MAX, CONF_DRIVER_INDOOR_MAX, CONF_EARLY_BIRD_SENSORS, CONF_EARLY_BIRD_WINDOW, CONF_PERIMETER_SENSORS, CONF_PERIMETER_COOLDOWN 
@@ -75,7 +75,14 @@ def _get_entities_schema(options: dict) -> vol.Schema:
         
         # Systeemkeuze
         vol.Required("systeem_keuze_direct", default=options.get("systeem_keuze_direct", "Ambisense/MyPyllant")): selector.SelectSelector(
-            selector.SelectSelectorConfig(options=["Ambisense/MyPyllant", "Zigbee/Lokaal"], mode=selector.SelectSelectorMode.DROPDOWN)
+            selector.SelectSelectorConfig(
+                options=[
+                    {"value": "Ambisense/MyPyllant", "label": "Ambisense / MyPyllant (Vaillant)"},
+                    {"value": "Cloud-API (Tado/Netatmo/Nest/Overig)", "label": "Cloud-API (Tado / Netatmo / Nest / Overig)"},
+                    {"value": "Zigbee/Lokaal", "label": "Lokaal (Zigbee / Thread / Matter / Z-Wave)"},
+                ],
+                mode=selector.SelectSelectorMode.DROPDOWN,
+            )
         ),
 
         # Netwerk & Detectie
@@ -234,7 +241,7 @@ def _get_zone_schema_generic(zone_data: dict, zone_slot_key: str = None) -> vol.
         vol.Required("lookup_prefix", default=zone_data.get("lookup_prefix", "woonkamer")): selector.SelectSelector(selector.SelectSelectorConfig(options=SETPOINT_GROUPS, mode=selector.SelectSelectorMode.DROPDOWN)),
         vol.Optional("zone_ventilation", description={"suggested_value": zone_data.get("zone_ventilation")}): selector.EntitySelector({"domain": ["fan", "switch", "select"]}),
         vol.Optional("camera_entity", description={"suggested_value": zone_data.get("camera_entity")}): selector.EntitySelector({"domain": "camera"}),
-        vol.Optional("humidity_sensor", description={"suggested_value": zone_data.get("humidity_sensor")}): selector.EntitySelector({"domain": ["sensor", "binary_sensor"],"device_class": ["humidity", "moisture"]}),
+        vol.Optional("humidity_sensor", description={"suggested_value": zone_data.get("humidity_sensor")}): selector.EntitySelector({"domain": "sensor", "device_class": "humidity"}),
     })
 
 def _get_setpoints_schema(options: dict, prefix: str) -> vol.Schema:
@@ -384,8 +391,8 @@ class AionLogicOptionsFlow(OptionsFlow):
         
         # Check Guardian Status
         if guardian_state and guardian_state.state not in ["unavailable", "unknown"]:
-            # Als er GEEN 'Comfort' of 'Uitgeschakeld' staat, is hij actief
-            if "Comfort" not in guardian_state.state and "Uitgeschakeld" not in guardian_state.state:
+            # Als er GEEN 'Comfort' staat, is de Guardian-licentie actief (ook indien guard_mode tijdelijk uitstaat)
+            if "Comfort" not in guardian_state.state:
                 has_guard = True
                 
         # Check Neural Status
@@ -437,6 +444,8 @@ class AionLogicOptionsFlow(OptionsFlow):
             user_dict = dict(user_input)
             if "travel_time_sensor" not in user_dict:
                 user_dict["travel_time_sensor"] = None
+            if CONF_FAMILY_CALENDAR not in user_dict:
+                user_dict[CONF_FAMILY_CALENDAR] = []                
             return await self._async_show_form_step(user_dict, "entities", _get_entities_schema, False)
         return await self._async_show_form_step(None, "entities", _get_entities_schema, False)
 
@@ -470,7 +479,7 @@ class AionLogicOptionsFlow(OptionsFlow):
 
         guardian_state = self.hass.states.get("sensor.aion_guardian")
         warning = ""
-        if not guardian_state or "Comfort" in guardian_state.state or "Uitgeschakeld" in guardian_state.state:
+        if not guardian_state or "Comfort" in guardian_state.state:
             warning = "⚠️ **LET OP: Uw huidige pakket bevat geen Guardian functionaliteit.**\nDeze instellingen worden opgeslagen, maar zijn pas actief na een upgrade.\n\n"
         
         return self.async_show_form(
@@ -494,10 +503,20 @@ class AionLogicOptionsFlow(OptionsFlow):
             else:
                 raw_str = str(contact).strip()
                 for num in [c.strip() for c in raw_str.split(",") if c.strip()]:
-                    clean_n = num.replace(" ", "").replace("-", "").replace(".", "")
-                    is_valid_prefix = clean_n.startswith(("+32", "0032", "+31", "0031"))
-                    is_valid_local = clean_n.startswith("0") and not clean_n.startswith("00") and country in ("BE", "NL")
-                    if not (is_valid_prefix or is_valid_local) or len(clean_n) < 9:
+                    clean_n = num.replace(" ", "").replace("-", "").replace(".", "").replace("(", "").replace(")", "")
+                    digits_only = clean_n[1:] if clean_n.startswith("+") else clean_n
+                    is_numeric = digits_only.isdigit()
+                    is_valid_intl = (
+                        (clean_n.startswith(("+32", "+31")) and 11 <= len(clean_n) <= 13)
+                        or (clean_n.startswith(("0032", "0031")) and 12 <= len(clean_n) <= 14)
+                    )
+                    is_valid_local = (
+                        clean_n.startswith("0")
+                        and not clean_n.startswith("00")
+                        and country in ("BE", "NL")
+                        and 9 <= len(clean_n) <= 10
+                    )
+                    if not is_numeric or not (is_valid_intl or is_valid_local):
                         errors[CONF_EMERGENCY_CONTACTS] = "invalid_benelux_phone"
                         break
                 user_dict[CONF_EMERGENCY_CONTACTS] = raw_str
@@ -519,7 +538,7 @@ class AionLogicOptionsFlow(OptionsFlow):
 
         guardian_state = self.hass.states.get("sensor.aion_guardian")
         warning = ""
-        if not guardian_state or "Comfort" in guardian_state.state or "Uitgeschakeld" in guardian_state.state:
+        if not guardian_state or "Comfort" in guardian_state.state:
             warning = "⚠️ **LET OP: Uw huidige pakket bevat geen Guardian functionaliteit.**\n\n"
         warning = self._get_cloud_warning() + warning
 
@@ -538,13 +557,6 @@ class AionLogicOptionsFlow(OptionsFlow):
             description_placeholders={"warning_text": warning}
         )
 
-    async def _async_show_form_step(self, user_input, step_id, schema_fn):
-        if user_input is not None:
-            self.options.update(user_input)
-            self.hass.config_entries.async_update_entry(self.config_entry, options=self.options)
-            return await self.async_step_init()
-        return self.async_show_form(step_id=step_id, data_schema=schema_fn(self.options))
-    
     # --- AANGEPAST: Dropdown met visuele vinkjes ---
     async def async_step_area_selection(self, user_input=None):
         """Toont een lijst met Home Assistant Areas."""
@@ -596,29 +608,38 @@ class AionLogicOptionsFlow(OptionsFlow):
 
         if not existing_config:
             ar = area_registry.async_get(self.hass)
+            dr = device_registry.async_get(self.hass)            
             er = entity_registry.async_get(self.hass)
             
             area_entry = ar.async_get_area(self.current_area_id)
             area_name = area_entry.name if area_entry else self.current_area_id
 
+            def _in_current_area(ent_entry) -> bool:
+                if ent_entry.area_id is not None:
+                    return ent_entry.area_id == self.current_area_id
+                if ent_entry.device_id:
+                    dev_entry = dr.async_get(ent_entry.device_id)
+                    return bool(dev_entry and dev_entry.area_id == self.current_area_id)
+                return False
+            
             found_climates = [
                 entry.entity_id for entry in er.entities.values() 
-                if entry.area_id == self.current_area_id and entry.domain == "climate"
+                if _in_current_area(entry) and entry.domain == "climate"
             ]
             
             found_windows = [
                 entry.entity_id for entry in er.entities.values() 
-                if entry.area_id == self.current_area_id and entry.domain == "binary_sensor" and entry.device_class in ["window", "door", "opening"]
+                if _in_current_area(entry) and entry.domain == "binary_sensor" and (entry.device_class or entry.original_device_class) in ["window", "door", "opening"]
             ]
             
             found_lights = [
                 entry.entity_id for entry in er.entities.values() 
-                if entry.area_id == self.current_area_id and entry.domain in ["light", "switch"]
+                if _in_current_area(entry) and entry.domain in ["light", "switch"]
             ]
             
             found_cameras = [
                 entry.entity_id for entry in er.entities.values() 
-                if entry.area_id == self.current_area_id and entry.domain == "camera"
+                if _in_current_area(entry) and entry.domain == "camera"
             ]            
 
             defaults = {
