@@ -616,7 +616,7 @@ class AionLogicCoordinator:
         # 3. GEEN BEWEGING MEER (Start Uitschakel-Timer)
         elif eff_state == "off":
             # Zeker weten dat ALLE sensoren in deze ruimte 'off' zijn
-            if any(self._get_state(m_id) == "on" for m_id in zone_config.get("motion_sensors",[]) if m_id != entity_id): return
+            if any(str(self._get_state(m_id) or "").lower() in ("on", "detected") for m_id in zone_config.get("motion_sensors",[]) if m_id != entity_id): return
 
             if cancel_timer := self._motion_timers.get(target_zone_id):
                 cancel_timer()
@@ -1599,7 +1599,7 @@ class AionLogicCoordinator:
         actions = sorted(actions, key=_sort_actions)
 
         executed_count = 0
-        is_local_climate = (self.options.get("systeem_keuze_direct", "Ambisense/MyPyllant") != "Ambisense/MyPyllant")
+        is_local_climate = (self.options.get("systeem_keuze_direct", "Ambisense/MyPyllant") == "Zigbee/Lokaal")
         climate_cooldown_sec = 15 if is_local_climate else 45
         climate_pacing_sec = 0.5 if is_local_climate else 3.0        
         
@@ -1803,6 +1803,16 @@ class AionLogicCoordinator:
         fallback_temp = self.options.get("fallback_temp", 20.0)
         systeem = self.options.get("systeem_keuze_direct", "Ambisense/MyPyllant")
 
+        await self.hass.services.async_call(
+            "persistent_notification",
+            "create",
+            {
+                "title": "Aion Logic: Noodloop Actief",
+                "message": f"De Aion Cloud is tijdelijk onbereikbaar. Lokale noodtemperatuur ({fallback_temp}°C) is geactiveerd.",
+                "notification_id": "aion_emergency_fallback",
+            },
+            blocking=False,
+        )        
         for key, zone_data in self.options.items():
             if key.startswith("area_") or key.startswith("zone_"):
                 try: 
