@@ -15,7 +15,7 @@ from .api import AionLogicApiClient, ApiAuthError, ApiConnectionError
 _LOGGER = logging.getLogger(__name__)
 SETPOINT_GROUPS = ["woonkamer", "eetkamer", "badkamer", "keuken", "kantoor", "berging", "slaapkamer_1", "slaapkamer_2", "slaapkamer_3"]
 
-# --- HELPERS ---
+# --- HELPERS ---  
 def _get_list(options: dict, key: str) -> list:
     """Zorgt ervoor dat we altijd een lijst terugkrijgen, ook als de optie None is."""
     val = options.get(key)
