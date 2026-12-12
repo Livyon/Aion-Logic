@@ -4,7 +4,7 @@ from homeassistant.components.binary_sensor import BinarySensorEntity
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
 
 from .const import DOMAIN
@@ -15,6 +15,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
     """Zet de Aion Logic binaire sensoren op."""
     entities =[]
     entity_reg = er.async_get(hass)
+    device_reg = dr.async_get(hass)
+
+    def _ent_in_area(ent, target_area_id: str) -> bool:
+        if ent.area_id is not None:
+            return ent.area_id == target_area_id
+        if ent.device_id:
+            dev = device_reg.async_get(ent.device_id)
+            return bool(dev and dev.area_id == target_area_id)
+        return False    
     
     for key, zone_cfg in entry.options.items():
         if (key.startswith("area_") or key.startswith("zone_")) and isinstance(zone_cfg, dict):
@@ -24,7 +33,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
             # Zoek alle lichten en schakelaars in deze specifieke ruimte
             area_entities =[
                 ent.entity_id for ent in entity_reg.entities.values()
-                if ent.area_id == area_id and ent.domain in ["light", "switch"]
+                if _ent_in_area(ent, area_id) and ent.domain in ["light", "switch"]
             ]
             
             # Voeg ook handmatig geselecteerde lichten toe (indien gekozen in de instellingen)
