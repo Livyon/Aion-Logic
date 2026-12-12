@@ -1813,7 +1813,7 @@ class AionLogicCoordinator:
                     "notification_id": "aion_emergency_fallback",
                 },
                 blocking=False,
-        
+            )        
         for key, zone_data in self.options.items():
             if key.startswith("area_") or key.startswith("zone_"):
                 try: 
