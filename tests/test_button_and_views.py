@@ -197,3 +197,24 @@ async def test_button_error_and_missing_dirs_plus_diagnose_cloud_states(
         hass.data.pop("cloud", None)
 
     await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_wave4_diagnose_view_cloud_link_fail_states(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Wave 4 regressietest: DiagnoseView rapporteert warning/error bij Cloud _fail_count > 0."""
+    coordinator = await _setup_aion(hass, mock_config_entry)
+    diag_view = AionLogicDiagnoseView(coordinator)
+
+    coordinator._fail_count = 1
+    resp_warn = await diag_view.get(None)
+    checks_warn = {c["name"]: c for c in json.loads(resp_warn.text)["checks"]}
+    assert checks_warn["Aion Cloud Link"]["status"] == "warning"
+
+    coordinator._fail_count = 3
+    resp_err = await diag_view.get(None)
+    checks_err = {c["name"]: c for c in json.loads(resp_err.text)["checks"]}
+    assert checks_err["Aion Cloud Link"]["status"] == "error"
+    assert "Noodloop" in checks_err["Aion Cloud Link"]["value"]
+
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
