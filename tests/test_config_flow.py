@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
-from homeassistant.helpers import area_registry as ar, entity_registry as er
+from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
 
 from custom_components.aion_logic.api import ApiAuthError, ApiConnectionError
 from custom_components.aion_logic.const import (
@@ -499,3 +499,74 @@ async def test_config_flow_guardian_badge_edit_area_and_legacy_str_options(
     hass.states.async_set("sensor.aion_logic_brain", "Geoptimaliseerd (06:00)")
     init_neural = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
     assert "Neural" in init_neural["description_placeholders"]["license_status"]
+
+
+async def test_wave3_device_area_discovery_calendar_clear_phone_and_guardian_disabled(
+    hass: HomeAssistant, mock_config_entry
+):
+    """Wave 3 regressietest: device-area discovery, kalender wissen, strikte telefooncheck, Guardian disabled badge."""
+    mock_config_entry.add_to_hass(hass)
+    area_reg = ar.async_get(hass)
+    area = area_reg.async_create("Zolder")
+    dev_reg = dr.async_get(hass)
+    dev = dev_reg.async_get_or_create(
+        config_entry_id=mock_config_entry.entry_id,
+        identifiers={("zigbee", "zolder_dev_1")},
+    )
+    dev_reg.async_update_device(dev.id, area_id=area.id)
+    ent_reg = er.async_get(hass)
+    ent_reg.async_get_or_create(
+        "climate", "zigbee", "zolder_trv", suggested_object_id="zolder_trv", device_id=dev.id
+    )
+    ent_reg.async_get_or_create(
+        "binary_sensor", "zigbee", "zolder_raam", suggested_object_id="zolder_raam",
+        device_id=dev.id, original_device_class="window",
+    )
+
+    # Guardian 'Uitgeschakeld' (guard_mode=disabled) mag GEEN Comfort-badge tonen
+    hass.states.async_set("sensor.aion_logic_brain", "Aion Comfort")
+    hass.states.async_set("sensor.aion_guardian", "Uitgeschakeld")
+    init_res = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+    assert "Guardian" in init_res["description_placeholders"]["license_status"]
+
+    safety_res = await hass.config_entries.options.async_configure(
+        init_res["flow_id"], {"next_step_id": "safety"}
+    )
+    assert safety_res["description_placeholders"]["warning_text"] == ""
+
+    # Device-level auto-discovery in edit_area
+    init_area = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+    sel_res = await hass.config_entries.options.async_configure(
+        init_area["flow_id"], {"next_step_id": "area_selection"}
+    )
+    edit_res = await hass.config_entries.options.async_configure(
+        sel_res["flow_id"], {"selected_area": area.id}
+    )
+    schema_defaults = {k.schema: k.default() for k in edit_res["data_schema"].schema if callable(k.default)}
+    assert "climate.zolder_trv" in schema_defaults["climate_entities"]
+    assert "binary_sensor.zolder_raam" in schema_defaults["window_sensors"]
+
+    # Kalender wissen + Cloud-API systeemkeuze
+    hass.config_entries.async_update_entry(
+        mock_config_entry, options={**mock_config_entry.options, "family_calendar_entity": ["calendar.gezin"]}
+    )
+    init_ent = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+    ent_step = await hass.config_entries.options.async_configure(
+        init_ent["flow_id"], {"next_step_id": "entities"}
+    )
+    await hass.config_entries.options.async_configure(
+        ent_step["flow_id"],
+        {"weather_entity": "weather.home", "systeem_keuze_direct": "Cloud-API (Tado/Netatmo/Nest/Overig)"},
+    )
+    assert mock_config_entry.options["family_calendar_entity"] == []
+    assert mock_config_entry.options["systeem_keuze_direct"] == "Cloud-API (Tado/Netatmo/Nest/Overig)"
+
+    # Strikte telefooncheck weigert niet-numerieke en te korte +32 nummers
+    init_vo = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+    vo_step = await hass.config_entries.options.async_configure(
+        init_vo["flow_id"], {"next_step_id": "virtual_operator"}
+    )
+    bad_alpha = await hass.config_entries.options.async_configure(
+        vo_step["flow_id"], {CONF_SECURITY_NOTIFY: ["notify.a"], CONF_EMERGENCY_CONTACTS: "+32abcdefg"}
+    )
+    assert bad_alpha["errors"] == {CONF_EMERGENCY_CONTACTS: "invalid_benelux_phone"}
