@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from homeassistant.core import HomeAssistant, State
-from homeassistant.helpers import area_registry as ar, entity_registry as er
+from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
 from homeassistant.helpers.entity_platform import async_get_platforms
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import async_fire_time_changed, mock_restore_cache
@@ -602,4 +602,70 @@ async def test_wave1_pause_restore_timer_guardian_away_alarm_and_brain_readonly(
     hass.bus.async_fire("aion_logic_scenario_update", {"scenario": "INBRAAK ALARM", "raw_scenario": "inbraak_alarm"})
     await hass.async_block_till_done()
     assert hass.states.get(guardian_id).state == "GEVAAR!"
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_wave3_device_area_binary_sensor_non_numeric_tracker_and_calendar(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Wave 3 regressietest: device-area binary_sensor, niet-numerieke aanwezigheidstracker, naive/ongoing calendar."""
+    mock_config_entry.add_to_hass(hass)
+    area_reg = ar.async_get(hass)
+    area = area_reg.async_create("Garageruimte")
+    dev_reg = dr.async_get(hass)
+    dev = dev_reg.async_get_or_create(
+        config_entry_id=mock_config_entry.entry_id, identifiers={("matter", "garage_lamp_dev")}
+    )
+    dev_reg.async_update_device(dev.id, area_id=area.id)
+    ent_reg = er.async_get(hass)
+    lamp = ent_reg.async_get_or_create(
+        "light", "matter", "garage_lamp_uid", suggested_object_id="garage_lamp", device_id=dev.id
+    )
+    hass.states.async_set(lamp.entity_id, "on")
+    hass.states.async_set("binary_sensor.mmwave_hal", "on")
+
+    await _setup_aion(
+        hass,
+        mock_config_entry,
+        options={
+            f"area_{area.id}": {"zone_name": "Garageruimte"},
+            "presence_sensors": ["binary_sensor.mmwave_hal"],
+            CONF_FAMILY_CALENDAR: ["calendar.mix_tz"],
+        },
+    )
+    active_id = ent_reg.async_get_entity_id("binary_sensor", DOMAIN, f"{mock_config_entry.entry_id}_active_{area.id}")
+    tracker_id = ent_reg.async_get_entity_id("device_tracker", DOMAIN, f"{mock_config_entry.entry_id}_binary_sensor.mmwave_hal_tracker")
+    cal_id = ent_reg.async_get_entity_id("calendar", DOMAIN, f"{mock_config_entry.entry_id}_family_calendar_proxy")
+    assert hass.states.get(active_id).state == "on"
+    assert hass.states.get(tracker_id).state == "home"
+
+    hass.states.async_set("binary_sensor.mmwave_hal", "clear")
+    await hass.async_block_till_done()
+    assert hass.states.get(tracker_id).state == "not_home"
+
+    now = dt_util.now()
+    ongoing_start_naive = (now - timedelta(minutes=15)).replace(tzinfo=None).isoformat(timespec="seconds")
+    ongoing_end_naive = (now + timedelta(minutes=45)).replace(tzinfo=None).isoformat(timespec="seconds")
+    all_day = (now + timedelta(days=1)).date().isoformat()
+    all_day_end = (now + timedelta(days=2)).date().isoformat()
+
+    service_reg_cls = type(hass.services)
+    orig_async_call = service_reg_cls.async_call
+
+    async def _wrapped(self, domain, service, service_data=None, *args, **kwargs):
+        if domain == "calendar" and service == "get_events" and service_data and service_data.get("entity_id") == "calendar.mix_tz":
+            return {
+                "calendar.mix_tz": {
+                    "events": [
+                        {"summary": "Hele Dag", "start": all_day, "end": all_day_end},
+                        {"summary": "Lopend Overleg", "start": ongoing_start_naive, "end": ongoing_end_naive},
+                    ]
+                }
+            }
+        return await orig_async_call(self, domain, service, service_data, *args, **kwargs)
+
+    platforms = [p for p in async_get_platforms(hass, DOMAIN) if p.domain == "calendar"]
+    with patch.object(service_reg_cls, "async_call", _wrapped):
+        await platforms[0].entities[cal_id].async_update()
+    assert platforms[0].entities[cal_id].event.summary == "Lopend Overleg"
     await hass.config_entries.async_unload(mock_config_entry.entry_id)
