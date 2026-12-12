@@ -1323,3 +1323,50 @@ async def test_wave2_onboarding_delta_sync_actions_and_midnight_proactive(
         await coordinator.async_check_proactive_start()
     assert coordinator._boost_window is not None
     await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_wave3_cloud_api_pacing_motion_detected_and_fallback_notify(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Wave 3 regressietest: Cloud-API cooldown (45s), Frigate 'detected' motion-off guard, fallback notificatie."""
+    coordinator = await _setup_aion(
+        hass,
+        mock_config_entry,
+        options={
+            CONF_GUARD_MODE: GUARD_MODE_DISABLED,
+            "systeem_keuze_direct": "Cloud-API (Tado/Netatmo/Nest/Overig)",
+            "fallback_temp": 19.0,
+            "area_hal": {
+                "zone_name": "Hal",
+                "climate_entities": ["climate.tado_hal"],
+                "motion_sensors": ["binary_sensor.pir_1", "binary_sensor.frigate_2"],
+                "motion_lights": ["light.hal"],
+                "motion_timer": 2,
+            },
+        },
+    )
+    hass.states.async_set("climate.tado_hal", "heat", {"temperature": 18.0})
+    clim_temp_calls = async_mock_service(hass, "climate", "set_temperature")
+    real_sleep = asyncio.sleep
+    with patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)):
+        executed = await coordinator._execute_actions_locked(
+            [
+                {"service": "climate.set_temperature", "data": {"entity_id": "climate.tado_hal", "temperature": 21.0}},
+                {"service": "climate.set_temperature", "data": {"entity_id": "climate.tado_hal", "temperature": 21.0}},
+            ],
+            {},
+        )
+    assert executed == 1
+    assert len(clim_temp_calls) == 1
+
+    # Tweede sensor op 'detected' moet voorkomen dat auto-off timer start
+    hass.states.async_set("binary_sensor.frigate_2", "detected")
+    await coordinator.async_handle_motion_trigger(
+        SimpleNamespace(data={"entity_id": "binary_sensor.pir_1", "new_state": SimpleNamespace(state="off")})
+    )
+    assert coordinator._motion_timers.get("area_hal") is None
+
+    pn_calls = async_mock_service(hass, "persistent_notification", "create")
+    await coordinator._activate_emergency_fallback()
+    assert any(c.data.get("notification_id") == "aion_emergency_fallback" for c in pn_calls)
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
