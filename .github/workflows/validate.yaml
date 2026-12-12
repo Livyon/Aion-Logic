@@ -76,6 +76,6 @@ jobs:
       - name: 🧪 Mount & Dry-Run in toekomstige HA Core
         run: |
           mkdir -p /config/custom_components/aion_logic
-          cp -a * /config/custom_components/aion_logic/ || true
+          cp -a custom_components/aion_logic/. /config/custom_components/aion_logic/
           echo "default_config:" > /config/configuration.yaml
           python -m homeassistant --config /config --script check_config  
