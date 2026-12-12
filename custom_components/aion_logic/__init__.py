@@ -47,7 +47,7 @@ async def async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Zet Aion Logic op vanuit een config entry."""
     
-    _LOGGER.info(f"Aion Logic v2.5.0 (Stable Node) aan het laden...")
+    _LOGGER.info("Aion Logic v3.2.0 (Stable Node) aan het laden...")
     
     api_client = AionLogicApiClient(
         entry.data.get(CONF_ACTIVATION_CODE), 
@@ -125,6 +125,8 @@ class AionLogicCoordinator:
         self._motion_timers = {}
         self._window_timers = {}
         self._perimeter_timers = {}
+        self._departure_timers = {}
+        self._pending_timers = []        
         
         # --- GHOST BOUNCE & RESTART PROTECTION ---
         self._startup_time = dt_util.utcnow()
@@ -279,7 +281,7 @@ class AionLogicCoordinator:
                         url = f"{protocol}://127.0.0.1:{port}{file_url}"
                         _LOGGER.debug(f"Video ophalen van: {url}")
                         
-                        async with session.get(url, headers={"Authorization": f"Bearer {token}"}, ssl=False) as resp:
+                        async with session.get(url, headers={"Authorization": f"Bearer {token}"}, ssl=False, timeout=10) as resp:
                             _LOGGER.debug(f"Media fetch HTTP status: {resp.status}")
                             if resp.status == 200:
                                 media_data = await resp.read()
@@ -346,7 +348,15 @@ class AionLogicCoordinator:
         for timer_remove in self._window_timers.values():
             if timer_remove:
                 timer_remove()
-        self._window_timers = {}        
+        self._window_timers = {}
+        for timer_remove in self._departure_timers.values():
+            if timer_remove:
+                timer_remove()
+        self._departure_timers = {}
+        for timer_remove in self._pending_timers:
+            if timer_remove:
+                timer_remove()
+        self._pending_timers = []        
         self._perimeter_timers = {}
 
     async def update_options(self, new_options: dict) -> None:
@@ -413,6 +423,7 @@ class AionLogicCoordinator:
                 _LOGGER.debug(f"⏳ Mogelijke afwezigheid '{entity_id}' gedetecteerd. Wachten op bevestiging ({eff_ghost_window}s)...")
                 
                 async def verify_departure(_):
+                    self._departure_timers.pop(entity_id, None)                    
                     current_state = self._get_state(entity_id)
                     if current_state != "home":
                         _LOGGER.info(f"🚶‍♂️ Vertrek geverifieerd voor '{entity_id}'. Trigger Hoofdlogica.")
@@ -428,9 +439,11 @@ class AionLogicCoordinator:
                         await self.async_trigger_main_logic(event)
                     else:
                         _LOGGER.debug(f"👻 Ghost Departure geannuleerd voor '{entity_id}' (Was snel weer thuis).")
-            
+
+                if prev_dep_timer := self._departure_timers.pop(entity_id, None):
+                    prev_dep_timer()                    
                 from homeassistant.helpers.event import async_call_later
-                self._listeners.append(async_call_later(self.hass, eff_ghost_window, verify_departure))
+                self._departure_timers[entity_id] = async_call_later(self.hass, eff_ghost_window, verify_departure)
                 return
 
             is_real_arrival = (new_state.state == "home" and old_state is not None and old_state.state != "home")
@@ -793,13 +806,17 @@ class AionLogicCoordinator:
                     try:
                         await self.hass.services.async_call(n_domain, n_service, {"message": "clear_notification", "data": {"tag": tag_to_clear}}, blocking=False)
                     except: pass
-            
+
+            from homeassistant.helpers.event import async_call_later
+            snooze_handle = None            
             async def _send_snoozed_reminder(_):
+                if snooze_handle in self._pending_timers:
+                    self._pending_timers.remove(snooze_handle)                
                 _LOGGER.info("⏳ Snooze timer verlopen. Trigger Hoofdlogica voor reminder.")
                 self._snooze_reminder_flag = True
                 await self.async_trigger_main_logic()
-            from homeassistant.helpers.event import async_call_later
-            async_call_later(self.hass, 1800, _send_snoozed_reminder)
+            snooze_handle = async_call_later(self.hass, 1800, _send_snoozed_reminder)
+            self._pending_timers.append(snooze_handle)
 
         elif action == "AION_BATTERY_SNOOZE":
             _LOGGER.info("Gebruiker stelt batterijwaarschuwing 7 dagen uit.")
@@ -1627,11 +1644,15 @@ class AionLogicCoordinator:
                             await asyncio.sleep(1.0)
                             # 3. Navigeer
                             await self.hass.services.async_call(d_domain, d_service, {"message": "command_webview", "data": {"command": d_path}}, blocking=False)
-                        
-                            async def _reset_panel(_):
-                                await self.hass.services.async_call(d_domain, d_service, {"message": "command_webview", "data": {"command": def_path}}, blocking=False)
+
                             from homeassistant.helpers.event import async_call_later
-                            async_call_later(self.hass, 60, _reset_panel)                        
+                            reset_handle = None                            
+                            async def _reset_panel(_):
+                                if reset_handle in self._pending_timers:
+                                    self._pending_timers.remove(reset_handle)                                
+                                await self.hass.services.async_call(d_domain, d_service, {"message": "command_webview", "data": {"command": def_path}}, blocking=False)
+                            reset_handle = async_call_later(self.hass, 60, _reset_panel)
+                            self._pending_timers.append(reset_handle)                         
                     continue
 
                 domain, service_name = service.split('.', 1)
@@ -2244,11 +2265,15 @@ class AionLogicCoordinator:
                 if not getattr(self, "_is_retrying_network", False):
                     _LOGGER.info("🔄 Transiente netwerkfout gedetecteerd. Automatische retry over 5 seconden...")
                     self._is_retrying_network = True
+                    from homeassistant.helpers.event import async_call_later
+                    retry_handle = None                    
                     async def _network_retry(_):
+                        if retry_handle in self._pending_timers:
+                            self._pending_timers.remove(retry_handle)                        
                         self._is_retrying_network = False
                         await self.async_trigger_main_logic(*args)
-                    from homeassistant.helpers.event import async_call_later
-                    async_call_later(self.hass, 5, _network_retry)
+                    retry_handle = async_call_later(self.hass, 5, _network_retry)
+                    self._pending_timers.append(retry_handle)
         except Exception as e:
             _LOGGER.exception(f"Onverwachte fout: {e}")
         finally:
@@ -2355,10 +2380,14 @@ class AionLogicCoordinator:
                      }
                      
                      from homeassistant.helpers.event import async_call_later
+                     exact_handle = None                    
                      async def _exact_start(_):
+                         if exact_handle in self._pending_timers:
+                             self._pending_timers.remove(exact_handle)                         
                          await self.async_trigger_main_logic()
                          
-                     async_call_later(self.hass, tijd_verschil, _exact_start)
+                     exact_handle = async_call_later(self.hass, tijd_verschil, _exact_start)
+                     self._pending_timers.append(exact_handle)
                      _LOGGER.info(f"⏳ Exact Timer: Proactieve start vastgezet op exacte seconde. Aftelklok: {int(tijd_verschil)} sec ({start_dt.strftime('%H:%M:%S')}).")
                 # ----------------------------------------------------------
 
@@ -2565,7 +2594,18 @@ class AionLogicDiagnoseView(HomeAssistantView):
             # --- CHECK 3: CLOUD & REMOTE VERBINDING ---
             # A. Aion Cloud Link
             if hasattr(coordinator, "api_client") and coordinator.api_client:
-                report["checks"].append({"name": "Aion Cloud Link", "status": "ok", "value": "Verbonden"})
+                fail_count = getattr(coordinator, "_fail_count", 0)
+                fail_threshold = getattr(coordinator, "_fail_threshold", 3)
+                if fail_count >= fail_threshold:
+                    report["checks"].append({"name": "Aion Cloud Link", "status": "error", "value": f"Noodloop actief ({fail_count} fouten)"})
+                    report["warnings"].append("Aion Cloud is tijdelijk onbereikbaar; lokale noodloop is actief.")
+                    report["status"] = "issue"
+                elif fail_count > 0:
+                    report["checks"].append({"name": "Aion Cloud Link", "status": "warning", "value": f"Instabiel ({fail_count} fouten)"})
+                    report["warnings"].append(f"Recente Cloud-verbindingsfouten gedetecteerd ({fail_count}).")
+                    report["status"] = "issue"
+                else:
+                    report["checks"].append({"name": "Aion Cloud Link", "status": "ok", "value": "Verbonden"})
             else:
                 report["checks"].append({"name": "Aion Cloud Link", "status": "error", "value": "Offline"})
                 report["status"] = "issue"
