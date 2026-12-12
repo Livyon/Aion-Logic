@@ -27,20 +27,51 @@ function setAionBackground(url) {
     bgDiv.style.backgroundImage = `url("${url}")`;
 }
 
-// Verbind direct met de officiële Home Assistant WebSocket API
-if (window.hassConnection) {
-    window.hassConnection.then(({ conn }) => {
-        // 1. Haal de huidige status op zodra de app/pagina laadt
-        conn.sendMessagePromise({ type: 'get_states' }).then((states) => {
-            const bgState = states.find(s => s.entity_id === 'sensor.aion_logic_background_url');
-            if (bgState) setAionBackground(bgState.state);
-        });
+const AION_BG_ENTITY_ID = 'sensor.aion_logic_background_url';
 
-        // 2. Luister live naar wijzigingen in het scenario
-        conn.subscribeEvents((event) => {
-            if (event.data.entity_id === 'sensor.aion_logic_background_url') {
-                setAionBackground(event.data.new_state.state);
-            }
-        }, 'state_changed');
-    });
+function initAionBackgroundListener(attempt = 0) {
+    if (!window.hassConnection) {
+        if (attempt < 20) {
+            setTimeout(() => initAionBackgroundListener(attempt + 1), 500);
+        }
+        return;
+    }
+
+    window.hassConnection.then(({ conn }) => {
+        const fallbackToStateChanged = () => {
+            conn.sendMessagePromise({ type: 'get_states' }).then((states) => {
+                const bgState = states.find(s => s.entity_id === AION_BG_ENTITY_ID);
+                if (bgState && bgState.state) setAionBackground(bgState.state);
+            });
+
+            conn.subscribeEvents((event) => {
+                if (
+                    event && event.data &&
+                    event.data.entity_id === AION_BG_ENTITY_ID &&
+                    event.data.new_state && event.data.new_state.state
+                ) {
+                    setAionBackground(event.data.new_state.state);
+                }
+            }, 'state_changed');
+        };
+
+        if (typeof conn.subscribeMessage !== 'function') {
+            fallbackToStateChanged();
+            return;
+        }
+
+        // Gerichte entity-subscriptie voorkomt verwerking van alle HA state_changed events
+        conn.subscribeMessage((msg) => {
+            const added = msg && msg.a && msg.a[AION_BG_ENTITY_ID];
+            const changed = msg && msg.c && msg.c[AION_BG_ENTITY_ID] && msg.c[AION_BG_ENTITY_ID]['+'];
+            const newState = (changed && changed.s) || (added && added.s);
+            if (newState) setAionBackground(newState);
+        }, {
+            type: 'subscribe_entities',
+            entity_ids: [AION_BG_ENTITY_ID]
+        }).catch(fallbackToStateChanged);
+        });
 }
+
+// Verbind direct met de officiële Home Assistant WebSocket API
+initAionBackgroundListener();
