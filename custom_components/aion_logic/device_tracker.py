@@ -84,17 +84,27 @@ class AionTagTracker(BaseScannerEntity):
                 self.hass, self._async_check_stale_state, timedelta(seconds=10)
             )
         )
+
+        # Evalueer huidige status bij opstarten zodat aanwezige tags/sensoren niet koud op not_home starten
+        init_state = self.hass.states.get(self._source_entity_id)
+        if init_state and self._is_valid_presence(init_state.state):
+            self._last_strong_signal = dt_util.utcnow()        
         
         # Doe direct een eerste check bij het opstarten
         await self._async_check_stale_state(dt_util.utcnow())
         
     def _is_valid_presence(self, state_str):
         """Filtert ongeldige statussen en negeert extreem zwakke RSSI signalen."""
-        if state_str in (STATE_UNAVAILABLE, STATE_UNKNOWN, "off", "false", "not_home"):
+        if not state_str:
             return False
+        clean = str(state_str).strip().lower()
+        if clean in (STATE_UNAVAILABLE, STATE_UNKNOWN, "off", "false", "not_home", "clear", "none"):
+            return False
+        if clean in ("on", "home", "connected", "true", "detected"):
+            return True            
         try:
             # Versoepeld naar -125.0 zodat het allereerste uiterste signaal bij thuiskomst direct telt
-            if float(state_str) < -125.0:
+            if float(clean) < -125.0:
                 return False
         except ValueError:
             # Als het onverhoopt geen getal/RSSI is, markeren we het als ongeldig voor deze BLE-tracker
@@ -109,7 +119,7 @@ class AionTagTracker(BaseScannerEntity):
             return
             
         # 1. Harde uitschakeling ALLEEN bij expliciete UIT-status
-        if new_state.state in ("off", "false", "not_home"):
+        if str(new_state.state).strip().lower() in ("off", "false", "not_home", "clear"):
             self._update_connection(False)
             return
 
