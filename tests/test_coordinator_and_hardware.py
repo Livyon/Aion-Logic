@@ -1347,6 +1347,8 @@ async def test_wave3_cloud_api_pacing_motion_detected_and_fallback_notify(
     )
     hass.states.async_set("climate.tado_hal", "heat", {"temperature": 18.0})
     clim_temp_calls = async_mock_service(hass, "climate", "set_temperature")
+    async_mock_service(hass, "climate", "set_hvac_mode")
+    async_mock_service(hass, "light", "turn_on")    
     real_sleep = asyncio.sleep
     with patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)):
         executed = await coordinator._execute_actions_locked(
@@ -1361,6 +1363,7 @@ async def test_wave3_cloud_api_pacing_motion_detected_and_fallback_notify(
 
     # Tweede sensor op 'detected' moet voorkomen dat auto-off timer start
     hass.states.async_set("binary_sensor.frigate_2", "detected")
+    await hass.async_block_till_done()
     await coordinator.async_handle_motion_trigger(
         SimpleNamespace(data={"entity_id": "binary_sensor.pir_1", "new_state": SimpleNamespace(state="off")})
     )
