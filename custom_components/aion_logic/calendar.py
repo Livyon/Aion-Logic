@@ -1,6 +1,6 @@
 """Calendar platform for Aion Logic® (Multi-Proxy Robust)."""
 import logging
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 
 from homeassistant.components.calendar import CalendarEntity, CalendarEvent
 from homeassistant.config_entries import ConfigEntry
@@ -35,6 +35,11 @@ class AionLogicProxyCalendar(CalendarEntity):
         """Geeft het actuele of eerstvolgende event terug."""
         return self._next_event
 
+    async def async_update(self) -> None:
+        """Ververs het lopende of eerstvolgende event periodiek."""
+        now = dt_util.now()
+        await self.async_get_events(self.hass, now, now + timedelta(days=1))
+    
     async def async_get_events(self, hass, start_date, end_date) -> list[CalendarEvent]:
         if not self._source_entities: return []
         all_events = []
@@ -52,8 +57,14 @@ class AionLogicProxyCalendar(CalendarEntity):
                             # Gebruik helper voor consistente parsing
                             s = ev["start"]
                             e = ev["end"]
-                            dt_s = dt_util.parse_datetime(s) if "T" in str(s) else dt_util.start_of_local_day(dt_util.parse_date(s))
-                            dt_e = dt_util.parse_datetime(e) if "T" in str(e) else dt_util.start_of_local_day(dt_util.parse_date(e))
+                            dt_s = dt_util.parse_datetime(str(s)) if "T" in str(s) else dt_util.start_of_local_day(dt_util.parse_date(str(s)))
+                            dt_e = dt_util.parse_datetime(str(e)) if "T" in str(e) else dt_util.start_of_local_day(dt_util.parse_date(str(e)))
+                            if dt_s is None or dt_e is None:
+                                raise ValueError(f"Ongeldige event datum: start={s}, end={e}")
+                            if dt_s.tzinfo is None:
+                                dt_s = dt_s.replace(tzinfo=dt_util.DEFAULT_TIME_ZONE)
+                            if dt_e.tzinfo is None:
+                                dt_e = dt_e.replace(tzinfo=dt_util.DEFAULT_TIME_ZONE)
 
                             all_events.append(CalendarEvent(
                                 summary=ev.get("summary", "Onbekend"),
@@ -67,11 +78,11 @@ class AionLogicProxyCalendar(CalendarEntity):
                 _LOGGER.error(f"Fout bij ophalen {source}: {e}")
 
         # Robuuste sortering (forceer datetime voor vergelijking)
-        all_events.sort(key=lambda x: x.start if isinstance(x.start, datetime) else datetime.combine(x.start, datetime.min.time()))
+        all_events.sort(key=lambda x: x.start)
         
         # Update het 'hoofd-event' voor de entiteit status
         now = dt_util.now()
-        upcoming = [e for e in all_events if (e.start if isinstance(e.start, datetime) else dt_util.start_of_local_day(e.start)) >= now]
+        upcoming = [e for e in all_events if e.end >= now]
         self._next_event = upcoming[0] if upcoming else (all_events[0] if all_events else None)
         
         return all_events
