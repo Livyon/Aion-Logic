@@ -1803,16 +1803,17 @@ class AionLogicCoordinator:
         fallback_temp = self.options.get("fallback_temp", 20.0)
         systeem = self.options.get("systeem_keuze_direct", "Ambisense/MyPyllant")
 
-        await self.hass.services.async_call(
-            "persistent_notification",
-            "create",
-            {
-                "title": "Aion Logic: Noodloop Actief",
-                "message": f"De Aion Cloud is tijdelijk onbereikbaar. Lokale noodtemperatuur ({fallback_temp}°C) is geactiveerd.",
-                "notification_id": "aion_emergency_fallback",
-            },
-            blocking=False,
-        )        
+        if self.hass.services.has_service("persistent_notification", "create"):
+            await self.hass.services.async_call(
+                "persistent_notification",
+                "create",
+                {
+                    "title": "Aion Logic: Noodloop Actief",
+                    "message": f"De Aion Cloud is tijdelijk onbereikbaar. Lokale noodtemperatuur ({fallback_temp}°C) is geactiveerd.",
+                    "notification_id": "aion_emergency_fallback",
+                },
+                blocking=False,
+        
         for key, zone_data in self.options.items():
             if key.startswith("area_") or key.startswith("zone_"):
                 try: 
