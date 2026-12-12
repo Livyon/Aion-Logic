@@ -1373,3 +1373,36 @@ async def test_wave3_cloud_api_pacing_motion_detected_and_fallback_notify(
     await coordinator._activate_emergency_fallback()
     assert any(c.data.get("notification_id") == "aion_emergency_fallback" for c in pn_calls)
     await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_wave4_departure_and_pending_timers_cleanup(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Wave 4 regressietest: _departure_timers vervangt dubbele timers en cleanup_listeners ruimt alles op."""
+    coordinator = await _setup_aion(hass, mock_config_entry)
+    listeners_before = len(coordinator._listeners)
+
+    dep_event = SimpleNamespace(
+        data={
+            "entity_id": "person.kyle",
+            "old_state": SimpleNamespace(state="home", attributes={}),
+            "new_state": SimpleNamespace(state="not_home", attributes={}),
+        }
+    )
+    await coordinator.async_handle_person_state_trigger(dep_event)
+    await coordinator.async_handle_person_state_trigger(dep_event)
+
+    assert len(coordinator._listeners) == listeners_before
+    assert "person.kyle" in coordinator._departure_timers
+
+    real_sleep = asyncio.sleep
+    with patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)):
+        await coordinator._async_handle_notification_action(
+            SimpleNamespace(data={"action": "AION_REMINDER_SNOOZE"})
+        )
+    assert len(coordinator._pending_timers) == 1
+
+    coordinator.cleanup_listeners()
+    assert coordinator._departure_timers == {}
+    assert coordinator._pending_timers == []
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
