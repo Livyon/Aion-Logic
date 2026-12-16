@@ -628,22 +628,22 @@ class AionLogicOptionsFlow(OptionsFlow):
             
             found_climates = [
                 entry.entity_id for entry in er.entities.values() 
-                if _in_current_area(entry) and entry.domain == "climate"
+                if _in_current_area(entry) and entry.domain == "climate" and entry.entity_category is None and entry.disabled_by is None
             ]
             
             found_windows = [
                 entry.entity_id for entry in er.entities.values() 
-                if _in_current_area(entry) and entry.domain == "binary_sensor" and (entry.device_class or entry.original_device_class) in ["window", "door", "opening"]
+                if _in_current_area(entry) and entry.domain == "binary_sensor" and entry.entity_category is None and entry.disabled_by is None and (entry.device_class or entry.original_device_class) in ["window", "door", "opening"]
             ]
             
             found_lights = [
                 entry.entity_id for entry in er.entities.values() 
-                if _in_current_area(entry) and entry.domain in ["light", "switch"]
+                if _in_current_area(entry) and entry.domain in ["light", "switch"] and entry.entity_category is None and entry.disabled_by is None
             ]
             
             found_cameras = [
                 entry.entity_id for entry in er.entities.values() 
-                if _in_current_area(entry) and entry.domain == "camera"
+                if _in_current_area(entry) and entry.domain == "camera" and entry.entity_category is None and entry.disabled_by is None
             ]            
 
             defaults = {
