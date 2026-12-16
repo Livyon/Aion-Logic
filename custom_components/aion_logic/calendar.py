@@ -80,9 +80,17 @@ class AionLogicProxyCalendar(CalendarEntity):
         # Robuuste sortering (forceer datetime voor vergelijking)
         all_events.sort(key=lambda x: x.start)
         
-        # Update het 'hoofd-event' voor de entiteit status
+        # Update het 'hoofd-event' uitsluitend als het opgevraagde venster 'nu' omvat (voorkomt corruptie bij bladeren)
         now = dt_util.now()
-        upcoming = [e for e in all_events if e.end >= now]
-        self._next_event = upcoming[0] if upcoming else (all_events[0] if all_events else None)
+        req_start = dt_util.parse_datetime(str(start_date)) if isinstance(start_date, str) else start_date
+        req_end = dt_util.parse_datetime(str(end_date)) if isinstance(end_date, str) else end_date
+        if isinstance(req_start, datetime) and req_start.tzinfo is None:
+            req_start = req_start.replace(tzinfo=dt_util.DEFAULT_TIME_ZONE)
+        if isinstance(req_end, datetime) and req_end.tzinfo is None:
+            req_end = req_end.replace(tzinfo=dt_util.DEFAULT_TIME_ZONE)
+        if isinstance(req_start, datetime) and isinstance(req_end, datetime):
+            if req_start - timedelta(minutes=1) <= now <= req_end:
+                upcoming = [e for e in all_events if e.end >= now]
+                self._next_event = upcoming[0] if upcoming else (all_events[0] if all_events else None)
         
         return all_events
