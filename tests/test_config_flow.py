@@ -570,3 +570,37 @@ async def test_wave3_device_area_discovery_calendar_clear_phone_and_guardian_dis
         vo_step["flow_id"], {CONF_SECURITY_NOTIFY: ["notify.a"], CONF_EMERGENCY_CONTACTS: "+32abcdefg"}
     )
     assert bad_alpha["errors"] == {CONF_EMERGENCY_CONTACTS: "invalid_benelux_phone"}
+
+
+async def test_options_flow_multiple_areas_persisted_without_secret_leak(
+    hass: HomeAssistant, mock_config_entry
+):
+    """Regressietest P0: Meerdere ruimtes achter elkaar bewaren zonder in-place dict-mutatie of code-lek."""
+    mock_config_entry.add_to_hass(hass)
+    area_reg = ar.async_get(hass)
+    area1 = area_reg.async_create("Woonkamer")
+    area2 = area_reg.async_create("Keuken")
+
+    init_res = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+    sel1 = await hass.config_entries.options.async_configure(
+        init_res["flow_id"], {"next_step_id": "area_selection"}
+    )
+    edit1 = await hass.config_entries.options.async_configure(
+        sel1["flow_id"], {"selected_area": area1.id}
+    )
+    sel2 = await hass.config_entries.options.async_configure(
+        edit1["flow_id"], {"zone_name": "Woonkamer", "lookup_prefix": "woonkamer"}
+    )
+    assert sel2["step_id"] == "area_selection"
+    assert f"area_{area1.id}" in mock_config_entry.options
+
+    edit2 = await hass.config_entries.options.async_configure(
+        sel2["flow_id"], {"selected_area": area2.id}
+    )
+    sel3 = await hass.config_entries.options.async_configure(
+        edit2["flow_id"], {"zone_name": "Keuken", "lookup_prefix": "keuken"}
+    )
+    assert sel3["step_id"] == "area_selection"
+    assert f"area_{area1.id}" in mock_config_entry.options
+    assert f"area_{area2.id}" in mock_config_entry.options
+    assert CONF_ACTIVATION_CODE not in mock_config_entry.options
