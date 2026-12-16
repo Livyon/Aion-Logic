@@ -40,9 +40,9 @@ aion_logic_dynamic_background_theme:
   rgb-primary-color: 120, 183, 187
   rgb-light-primary-color: 162, 205, 207
   rgb-primary-background-color: 22, 22, 22
-  rgb-secondary-background-color: 0, 0, 0, 0.25
+  rgb-secondary-background-color: 0, 0, 0
   rgb-card-background-color: "var(--rgb-secondary-background-color)"
-  rgb-divider-color: 255, 255, 255, 0.1
+  rgb-divider-color: 255, 255, 255
   rgb-active-state-color: 249, 171, 0
 
   #--------------------------------------------------
@@ -65,7 +65,7 @@ aion_logic_dynamic_background_theme:
   app-header-background-color: "var(--primary-background-color)"
   app-header-text-color: "var(--primary-text-color)"
   app-header-border-bottom: "none"
-  "--accent-color": "var(--primary-color)"
+  accent-color: "var(--primary-color)"
 
   sidebar-icon-color: "var(--secondary-text-color)"
   sidebar-text-color: "var(--secondary-text-color)"
