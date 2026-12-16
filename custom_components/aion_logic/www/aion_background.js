@@ -31,8 +31,8 @@ const AION_BG_ENTITY_ID = 'sensor.aion_logic_background_url';
 
 function initAionBackgroundListener(attempt = 0) {
     if (!window.hassConnection) {
-        if (attempt < 20) {
-            setTimeout(() => initAionBackgroundListener(attempt + 1), 500);
+        if (attempt < 120) {
+            setTimeout(() => initAionBackgroundListener(attempt + 1), Math.min(2000, 500 + attempt * 50));
         }
         return;
     }
