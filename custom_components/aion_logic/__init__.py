@@ -76,13 +76,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if "_views_registered" not in hass.data[DOMAIN]:
         sim_view = AionLogicSimulationView(coordinator)
         diag_view = AionLogicDiagnoseView(coordinator)
+        dash_view = AionLogicDashboardView(coordinator)
         hass.http.register_view(sim_view)
         hass.http.register_view(diag_view)
-        hass.data[DOMAIN]["_views_registered"] = (sim_view, diag_view)
+        hass.http.register_view(dash_view)
+        hass.data[DOMAIN]["_views_registered"] = (sim_view, diag_view, dash_view)
     else:
-        sim_view, diag_view = hass.data[DOMAIN]["_views_registered"]
+        sim_view, diag_view, dash_view = hass.data[DOMAIN]["_views_registered"]
         sim_view.coordinator = coordinator
         diag_view.coordinator = coordinator
+        dash_view.coordinator = coordinator
 
     entry.async_on_unload(entry.add_update_listener(async_options_updated))
     
@@ -93,6 +96,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.http.async_register_static_paths([
         StaticPathConfig(f"/{DOMAIN}_assets", static_path, cache_headers=False)
     ])
+    legacy_dash = os.path.join(static_path, "aion_logic-dashboard-code.txt")
+    if os.path.exists(legacy_dash):
+        try: await hass.async_add_executor_job(os.remove, legacy_dash)
+        except OSError: pass    
     _LOGGER.info(f"Assets geregistreerd op URL: /{DOMAIN}_assets")
 
     # Injecteer het autonome JavaScript bestand voor de dynamische achtergrond
@@ -2562,6 +2569,37 @@ class AionLogicSimulationView(HomeAssistantView):
         except Exception as e:
             _LOGGER.error(f"Shadow Run Fout: {e}")
             return self.json({"error": str(e)}, status_code=500)
+
+class AionLogicDashboardView(HomeAssistantView):
+    """Beveiligde tijdelijke download-view voor het gegenereerde dashboard."""
+    url = "/api/aion_logic/dashboard_code"
+    name = "api:aion_logic:dashboard_code"
+    requires_auth = False
+
+    def __init__(self, coordinator):
+        self.coordinator = coordinator
+
+    async def get(self, request):
+        import secrets
+        from aiohttp import web
+        tokens = self.coordinator.hass.data.get(DOMAIN, {}).get("_dashboard_tokens", {})
+        token = request.query.get("token", "") if hasattr(request, "query") else ""
+        expires_at = tokens.get(token)
+        if not token or not expires_at or dt_util.utcnow().timestamp() > expires_at:
+            return web.Response(text="Ongeldige of verlopen downloadlink. Genereer de template opnieuw.", status=403)
+        private_path = self.coordinator.hass.config.path(".storage", "aion_logic-dashboard-code.txt")
+        if not os.path.exists(private_path):
+            return web.Response(text="Dashboard bestand niet gevonden.", status=404)
+        def _read_dash():
+            with open(private_path, "r", encoding="utf-8") as f:
+                return f.read()
+        content = await self.coordinator.hass.async_add_executor_job(_read_dash)
+        return web.Response(
+            text=content,
+            content_type="text/plain",
+            charset="utf-8",
+            headers={"Cache-Control": "no-store"},
+        )
 
 class AionLogicDiagnoseView(HomeAssistantView):
     """API Endpoint voor Health Checks."""
