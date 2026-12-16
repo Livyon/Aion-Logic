@@ -377,7 +377,8 @@ class AionLogicOptionsFlow(OptionsFlow):
     
     async def async_step_init(self, user_input: Dict[str, Any] = None):
         # We laden de opties in. 
-        self.options = {**self.config_entry.data, **self.config_entry.options}
+        base_data = {k: v for k, v in self.config_entry.data.items() if k != CONF_ACTIVATION_CODE}
+        self.options = {**base_data, **self.config_entry.options}
 
         # --- COMMERCIAL UI UPDATE: LICENTIE STATUS LEZEN ---
         status_text = "Status laden..."
@@ -474,7 +475,8 @@ class AionLogicOptionsFlow(OptionsFlow):
             if CONF_ALARM_PANEL not in user_dict:
                 user_dict[CONF_ALARM_PANEL] = None
             self.options.update(user_dict)
-            self.hass.config_entries.async_update_entry(self.config_entry, options=self.options)
+            self.hass.config_entries.async_update_entry(self.config_entry, options=dict(self.options))
+            self.options = dict(self.options)
             return await self.async_step_init()
 
         guardian_state = self.hass.states.get("sensor.aion_guardian")
@@ -526,7 +528,8 @@ class AionLogicOptionsFlow(OptionsFlow):
                     if isinstance(notify_input, list):
                         user_dict[CONF_SECURITY_NOTIFY] = ", ".join(notify_input)
                 self.options.update(user_dict)
-                self.hass.config_entries.async_update_entry(self.config_entry, options=self.options)
+                self.hass.config_entries.async_update_entry(self.config_entry, options=dict(self.options))
+                self.options = dict(self.options)
                 return await self.async_step_init()
 
         services = self.hass.services.async_services()
@@ -599,7 +602,8 @@ class AionLogicOptionsFlow(OptionsFlow):
         if user_input is not None:
             # Opslaan
             self.options[storage_key] = user_input
-            self.hass.config_entries.async_update_entry(self.config_entry, options=self.options)
+            self.hass.config_entries.async_update_entry(self.config_entry, options=dict(self.options))
+            self.options = dict(self.options)
             return await self.async_step_area_selection()
 
         # Auto-Discovery Logica
@@ -665,7 +669,8 @@ class AionLogicOptionsFlow(OptionsFlow):
         )
 
     async def async_step_setpoints(self, user_input=None):
-        self.options = dict(self.config_entry.options)
+        base_data = {k: v for k, v in self.config_entry.data.items() if k != CONF_ACTIVATION_CODE}
+        self.options = {**base_data, **self.config_entry.options}
         return self.async_show_menu(step_id="setpoints", menu_options={"sp_woonkamer": "Woonkamer", "sp_eetkamer": "Eetkamer", "sp_keuken": "Keuken", "sp_kantoor": "Kantoor / Werkplek", "sp_badkamer": "Badkamer", "sp_berging": "Berging / Overig", "sp_sk1": "Slaapkamer 1", "sp_sk2": "Slaapkamer 2", "sp_sk3": "Slaapkamer 3"})
 
     # --- Handlers inclusief Kantoor & Berging ---
@@ -684,7 +689,8 @@ class AionLogicOptionsFlow(OptionsFlow):
         if user_input is not None:
             try:
                 self.options.update(user_input)
-                self.hass.config_entries.async_update_entry(self.config_entry, options=self.options)
+                self.hass.config_entries.async_update_entry(self.config_entry, options=dict(self.options))
+                self.options = dict(self.options)
                 
                 if step_id.startswith("sp_"): return await self.async_step_setpoints()
                 return await self.async_step_init()
@@ -706,7 +712,8 @@ class AionLogicOptionsFlow(OptionsFlow):
             
             # Update de opties met de nieuwe (of lege) waarden
             self.options.update(user_input)
-            self.hass.config_entries.async_update_entry(self.config_entry, options=self.options)
+            self.hass.config_entries.async_update_entry(self.config_entry, options=dict(self.options))
+            self.options = dict(self.options)
             return await self.async_step_init()
 
         # We laten de velden leeg als ze nog niet bestaan (Optional)
@@ -751,7 +758,8 @@ class AionLogicOptionsFlow(OptionsFlow):
                 user_dict["wall_panel_doorbell_sensor"] = None                
                 
             self.options.update(user_dict)
-            self.hass.config_entries.async_update_entry(self.config_entry, options=self.options)
+            self.hass.config_entries.async_update_entry(self.config_entry, options=dict(self.options))
+            self.options = dict(self.options)
             return await self.async_step_init()
 
         services = self.hass.services.async_services()
@@ -798,7 +806,8 @@ class AionLogicOptionsFlow(OptionsFlow):
                 if key not in user_dict:
                     user_dict[key] = None
             self.options.update(user_dict)
-            self.hass.config_entries.async_update_entry(self.config_entry, options=self.options)
+            self.hass.config_entries.async_update_entry(self.config_entry, options=dict(self.options))
+            self.options = dict(self.options)
             return await self.async_step_init()
 
         services = self.hass.services.async_services()
@@ -857,7 +866,8 @@ class AionLogicOptionsFlow(OptionsFlow):
             if CONF_CENTRAL_VENT not in user_dict:
                 user_dict[CONF_CENTRAL_VENT] = None
             self.options.update(user_dict)
-            self.hass.config_entries.async_update_entry(self.config_entry, options=self.options)
+            self.hass.config_entries.async_update_entry(self.config_entry, options=dict(self.options))
+            self.options = dict(self.options)
             return await self.async_step_init()
 
         schema = vol.Schema({
