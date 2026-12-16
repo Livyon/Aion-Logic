@@ -96,7 +96,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     _LOGGER.info(f"Assets geregistreerd op URL: /{DOMAIN}_assets")
 
     # Injecteer het autonome JavaScript bestand voor de dynamische achtergrond
-    add_extra_js_url(hass, f"/{DOMAIN}_assets/aion_background.js")
+    try:
+        add_extra_js_url(hass, f"/{DOMAIN}_assets/aion_background.js")
+    except KeyError:
+        _LOGGER.debug("Frontend component nog niet actief; extra JS-url registratie overgeslagen.")
         
     async def _start_aion_logic(_):
         """Wordt uitgevoerd zodra HA volledig is opgestart."""
