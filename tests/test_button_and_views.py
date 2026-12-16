@@ -64,15 +64,16 @@ async def test_dashboard_install_button_creates_and_overwrites_file(
     valid_token = next(iter(hass.data[DOMAIN]["_dashboard_tokens"].keys()))
     ok_resp = await dash_view.get(SimpleNamespace(query={"token": valid_token}))
     assert ok_resp.status == 200
-    assert "views:" in ok_resp.text
-    os.remove(dest_file)
-    not_found_resp = await dash_view.get(SimpleNamespace(query={"token": valid_token}))
-    assert not_found_resp.status == 404    
+    assert "views:" in ok_resp.text    
 
     # Tweede installatie triggert overschrijf-waarschuwing
     await hass.services.async_call("button", "press", {"entity_id": btn_id}, blocking=True)
     assert "overschreven" in notif_calls[1].data["message"]
 
+    os.remove(dest_file)
+    not_found_resp = await dash_view.get(SimpleNamespace(query={"token": valid_token}))
+    assert not_found_resp.status == 404
+    
     # Lege Cloud YAML triggert foutmelding
     mock_api_client.build_dashboard = AsyncMock(return_value={"dashboard_yaml": ""})
     await hass.services.async_call("button", "press", {"entity_id": btn_id}, blocking=True)
