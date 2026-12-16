@@ -10,7 +10,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant.common import async_mock_service
 
-from custom_components.aion_logic import AionLogicDiagnoseView, AionLogicSimulationView
+from custom_components.aion_logic import AionLogicDashboardView, AionLogicDiagnoseView, AionLogicSimulationView
 from custom_components.aion_logic.const import DOMAIN
 
 
@@ -47,10 +47,27 @@ async def test_dashboard_install_button_creates_and_overwrites_file(
     # Eerste installatie
     await hass.services.async_call("button", "press", {"entity_id": btn_id}, blocking=True)
     dest_file = os.path.join(
-        hass.config.path(), "custom_components", DOMAIN, "www", "aion_logic-dashboard-code.txt"
+        hass.config.path(), ".storage", "aion_logic-dashboard-code.txt"
     )
+    legacy_file = os.path.join(
+        hass.config.path(), "custom_components", DOMAIN, "www", "aion_logic-dashboard-code.txt"
+    )    
     assert os.path.exists(dest_file)
+    assert not os.path.exists(legacy_file)
     assert "aion_logic_install_dashboard" in notif_calls[0].data["notification_id"]
+    assert "/api/aion_logic/dashboard_code?token=" in notif_calls[0].data["message"]
+
+    # Beveiligde download view: 403 zonder/met fout token, 200 met geldig token
+    dash_view = AionLogicDashboardView(hass.data[DOMAIN][mock_config_entry.entry_id])
+    bad_resp = await dash_view.get(SimpleNamespace(query={"token": "ongeldig"}))
+    assert bad_resp.status == 403
+    valid_token = next(iter(hass.data[DOMAIN]["_dashboard_tokens"].keys()))
+    ok_resp = await dash_view.get(SimpleNamespace(query={"token": valid_token}))
+    assert ok_resp.status == 200
+    assert "views:" in ok_resp.text
+    os.remove(dest_file)
+    not_found_resp = await dash_view.get(SimpleNamespace(query={"token": valid_token}))
+    assert not_found_resp.status == 404    
 
     # Tweede installatie triggert overschrijf-waarschuwing
     await hass.services.async_call("button", "press", {"entity_id": btn_id}, blocking=True)
@@ -160,11 +177,11 @@ async def test_button_error_and_missing_dirs_plus_diagnose_cloud_states(
     notif_calls = async_mock_service(hass, "persistent_notification", "create")
 
     # Verwijder doelmap zodat os.makedirs tak wordt geraakt, forceer daarna OSError bij open/copy
-    www_dir = os.path.join(hass.config.path(), "custom_components", DOMAIN, "www")
-    if os.path.exists(www_dir):
-        shutil.rmtree(www_dir)
+    storage_dir = os.path.join(hass.config.path(), ".storage")
+    if os.path.exists(storage_dir):
+        shutil.rmtree(storage_dir)
     await hass.services.async_call("button", "press", {"entity_id": dash_btn}, blocking=True)
-    assert os.path.exists(www_dir)
+    assert os.path.exists(storage_dir)
 
     with patch("builtins.open", side_effect=OSError("disk full")):
         await hass.services.async_call("button", "press", {"entity_id": dash_btn}, blocking=True)
