@@ -15,67 +15,68 @@ jobs:
     timeout-minutes: 10  
     runs-on: ubuntu-latest
     steps:
-    - name: 📥 Haal de code op (Checkout)
+    - name: Haal de code op (Checkout)
       uses: actions/checkout@v6
 
-    - name: 🐍 Start virtuele Python omgeving
+    - name: Start virtuele Python omgeving
       uses: actions/setup-python@v6
       with:
-        python-version: "3.11"
+        python-version: "3.14"
 
-    - name: 📦 Installeer Aion X-Ray tools
+    - name: Installeer Aion X-Ray tools
       run: |
         python -m pip install --upgrade pip
         pip install flake8
 
-    - name: 🔬 Python Syntax & Crash Check
+    - name: Python Syntax & Crash Check
       run: |
         # We scannen uitsluitend op fatale fouten (Syntax, undefined names).
         flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
 
-    - name: 🗂️ Valideer JSON configuraties
+    - name: Valideer JSON configuraties
       run: |
         # Controleert op syntaxfouten in alle JSON bestanden
         find . -name "*.json" -exec python -m json.tool {} > /dev/null \;
 
   hassfest:
-    name: 🕵️‍♂️ Home Assistant Hassfest
+    name: Home Assistant Hassfest
     timeout-minutes: 10    
     runs-on: ubuntu-latest
     steps:
-      - name: 📥 Haal de code op (Checkout)
+      - name: Haal de code op (Checkout)
         uses: actions/checkout@v6
       
-      - name: 🔍 Draai Hassfest Scan
+      - name: Draai Hassfest Scan
         uses: home-assistant/actions/hassfest@master
 
   hacs:
-    name: 📦 HACS Validatie
+    name: HACS Validatie
     timeout-minutes: 10    
     runs-on: ubuntu-latest
     steps:
-      - name: 📥 Haal de code op (Checkout)
+      - name: Haal de code op (Checkout)
         uses: actions/checkout@v6
 
-      - name: 🛡️ HACS Action Check
+      - name: HACS Action Check
         uses: hacs/action@main
         with:
           category: integration
           ignore: "license"
 
   beta-shield:
-    name: 🛡️ HA Beta Shield (Breaking Changes Check)
+    name: HA Beta Shield (Breaking Changes Check)
     timeout-minutes: 15    
     runs-on: ubuntu-latest
     continue-on-error: true # Voorkomt dat een falende beta je huidige productie-updates blokkeert
     container:
       image: ghcr.io/home-assistant/home-assistant:beta
     steps:
-      - name: 📥 Haal de code op (Checkout)
+      - name: Haal de code op (Checkout)
         uses: actions/checkout@v6
-      - name: 🧪 Mount & Dry-Run in toekomstige HA Core
+      - name: Mount & Dry-Run in toekomstige HA Core
         run: |
           mkdir -p /config/custom_components/aion_logic
           cp -a custom_components/aion_logic/. /config/custom_components/aion_logic/
           echo "default_config:" > /config/configuration.yaml
-          python -m homeassistant --config /config --script check_config  
+          python -m homeassistant --config /config --script check_config
+          PYTHONPATH=/config python -c "import custom_components.aion_logic, custom_components.aion_logic.config_flow, custom_components.aion_logic.sensor, custom_components.aion_logic.binary_sensor, custom_components.aion_logic.switch, custom_components.aion_logic.button, custom_components.aion_logic.calendar, custom_components.aion_logic.device_tracker"          
