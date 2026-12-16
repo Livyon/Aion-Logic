@@ -3,7 +3,7 @@
     "name": "Aion Logic",
     "codeowners": ["@Livyon"],
     "config_flow": true,
-    "dependencies": ["http"],
+    "dependencies": ["frontend", "http"],
     "documentation": "https://sites.google.com/view/core-automations/setup",
     "iot_class": "cloud_polling",
     "issue_tracker": "https://sites.google.com/view/core-automations/over-ons-contact",
