@@ -33,7 +33,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
             # Zoek alle lichten en schakelaars in deze specifieke ruimte
             area_entities =[
                 ent.entity_id for ent in entity_reg.entities.values()
-                if _ent_in_area(ent, area_id) and ent.domain in ["light", "switch"]
+                if _ent_in_area(ent, area_id)
+                and ent.domain in ["light", "switch"]
+                and ent.entity_category is None
+                and ent.disabled_by is None
+                and ent.platform != DOMAIN
             ]
             
             # Voeg ook handmatig geselecteerde lichten toe (indien gekozen in de instellingen)
