@@ -41,6 +41,22 @@ async def async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None
     _LOGGER.debug(f"Aion Logic opties bijgewerkt, herlaad listeners...")
     coordinator: AionLogicCoordinator = hass.data[DOMAIN].get(entry.entry_id)
     if coordinator:
+        if getattr(coordinator, "_skip_next_options_reload", False):
+            coordinator._skip_next_options_reload = False
+            base_data = {k: v for k, v in entry.data.items() if k != CONF_ACTIVATION_CODE}
+            coordinator.options = {**base_data, **entry.options}
+            return
+
+        old_areas = {k for k in coordinator.options if k.startswith(("area_", "zone_"))}
+        new_areas = {k for k in entry.options if k.startswith(("area_", "zone_"))}
+        platform_keys = ("presence_sensors", CONF_FAMILY_CALENDAR, CONF_SMOKE_SENSORS, CONF_ALARM_PANEL)
+        platform_changed = (old_areas != new_areas) or any(
+            coordinator.options.get(k) != entry.options.get(k) for k in platform_keys
+        )
+        if platform_changed:
+            await hass.config_entries.async_reload(entry.entry_id)
+            return
+        
         await coordinator.update_options(entry.options)
 
 
@@ -57,8 +73,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     
     hass.data.setdefault(DOMAIN, {})
     hass.data[DOMAIN][entry.entry_id] = coordinator
-    hass.http.register_view(AionLogicSimulationView(coordinator))
-    hass.http.register_view(AionLogicDiagnoseView(coordinator))
+    if "_views_registered" not in hass.data[DOMAIN]:
+        sim_view = AionLogicSimulationView(coordinator)
+        diag_view = AionLogicDiagnoseView(coordinator)
+        hass.http.register_view(sim_view)
+        hass.http.register_view(diag_view)
+        hass.data[DOMAIN]["_views_registered"] = (sim_view, diag_view)
+    else:
+        sim_view, diag_view = hass.data[DOMAIN]["_views_registered"]
+        sim_view.coordinator = coordinator
+        diag_view.coordinator = coordinator
 
     entry.add_update_listener(async_options_updated)
     
@@ -275,10 +299,14 @@ class AionLogicCoordinator:
                         
                         session = async_get_clientsession(self.hass)
                         
-                        is_ssl = self.hass.config.api.use_ssl if getattr(self.hass.config, "api", None) else False
-                        protocol = "https" if is_ssl else "http"
-                        port = self.hass.config.api.port if getattr(self.hass.config, "api", None) else 8123
-                        url = f"{protocol}://127.0.0.1:{port}{file_url}"
+                        from homeassistant.helpers.network import get_url
+                        try:
+                            base_url = get_url(self.hass, prefer_internal=True)
+                        except Exception:
+                            is_ssl = getattr(getattr(self.hass.config, "api", None), "use_ssl", False)
+                            port = getattr(getattr(self.hass.config, "api", None), "port", 8123)
+                            base_url = f"{'https' if is_ssl else 'http'}://127.0.0.1:{port}"
+                        url = f"{base_url.rstrip('/')}{file_url}"
                         _LOGGER.debug(f"Video ophalen van: {url}")
                         
                         async with session.get(url, headers={"Authorization": f"Bearer {token}"}, ssl=False, timeout=10) as resp:
@@ -396,16 +424,14 @@ class AionLogicCoordinator:
                         anchor_source = f"BLE Tag ({tag})"
                     
                 # 2. Check Wi-Fi (wifi_tracker_sensors)
+                home_ssid = str(self.options.get("home_wifi_ssid", "")).strip().lower()                
                 for wifi in self.options.get("wifi_tracker_sensors", []):
                     w_state = self._get_state(wifi)
                     if w_state:
                         w_str = str(w_state).lower()
-                        if w_str in ["home", "on", "connected"]: 
+                        if w_str in ["home", "on", "connected", "true"] or (home_ssid and w_str == home_ssid): 
                             is_anchored = True
                             anchor_source = f"Wi-Fi ({wifi})"
-                        elif w_str not in ["not_home", "off", "disconnected", "<not connected>", "unavailable", "unknown", "none", ""]: 
-                            is_anchored = True
-                            anchor_source = f"Wi-Fi netwerk '{w_state}'"
                     
                 if is_anchored:
                     _LOGGER.info(f"⚓ Anchor Guard: GPS vertrek van '{entity_id}' keihard geblokkeerd. {anchor_source} is nog thuis!")
@@ -769,6 +795,7 @@ class AionLogicCoordinator:
             _LOGGER.info("🛡️ Gebruiker schakelt Night-Only uit voor continue bewaking tijdens afwezigheid.")
             new_options = {**self.entry.options}
             new_options["guard_autonomous_night_only"] = False
+            self._skip_next_options_reload = True
             self.hass.config_entries.async_update_entry(self.entry, options=new_options)
             await self.async_trigger_main_logic(event)
                     
@@ -1391,7 +1418,9 @@ class AionLogicCoordinator:
                 
                 if sensor := value.get("current_temp_sensor"):
                     val = self._get_state(sensor)
-                    if val not in [None, STATE_UNKNOWN, STATE_UNAVAILABLE]: current_temp_zone = float(val)
+                    if val not in [None, STATE_UNKNOWN, STATE_UNAVAILABLE]:
+                        try: current_temp_zone = float(val)
+                        except (ValueError, TypeError): pass
                 elif clim_ents:
                     val = self._get_state_attr(clim_ents[0], "current_temperature")
                     if val is not None: 
@@ -1439,6 +1468,13 @@ class AionLogicCoordinator:
                     "_all_climate_entities": value.get("climate_entities", [])
                 }
 
+        ref_temps = [z["current_temp"] for z in climate_zones_data.values() if z.get("is_reference") and z.get("current_temp") is not None]
+        zone_temps = [z["current_temp"] for z in climate_zones_data.values() if z.get("current_temp") is not None]
+        if ref_temps:
+            current_indoor_temp = float(ref_temps[0])
+        elif zone_temps:
+            current_indoor_temp = float(zone_temps[0])                
+
         raw_speakers = self.options.get(CONF_DEFENSE_SPEAKERS, [])
         def_speakers = raw_speakers if isinstance(raw_speakers, list) else [raw_speakers]
         speaker_vols = {s: self._get_state_attr(s, "volume_level") for s in def_speakers if s and self._get_state_attr(s, "volume_level") is not None}
@@ -1479,6 +1515,7 @@ class AionLogicCoordinator:
             payload["sensors"]["p1_power"] = self._get_state(p1_sensor)
         if boiler := self.options.get("boiler_entity"):
             payload["sensors"]["boiler_temp"] = self._get_state_attr(boiler, "current_temperature")
+            payload["sensors"]["boiler_target_temp"] = self._get_state_attr(boiler, "temperature")
             payload["sensors"]["boiler_state"] = self._get_state(boiler)        
         
         if self._needs_sync or force_config:
@@ -1723,6 +1760,15 @@ class AionLogicCoordinator:
                     if domain == "tts" and exec_data.get("language") == "nl":
                         exec_data["language"] = "nl-NL"
 
+                    # Media URL resolutie voor externe netwerkspeakers (Sonos / Cast / AirPlay)
+                    if exec_domain == "media_player" and exec_service == "play_media":
+                        m_id = exec_data.get("media_content_id")
+                        if isinstance(m_id, str) and m_id.startswith("/"):
+                            from homeassistant.helpers.network import get_url
+                            try:
+                                exec_data["media_content_id"] = f"{get_url(self.hass, prefer_internal=True).rstrip('/')}{m_id}"
+                            except Exception: pass                        
+
                     # Fan vertaling
                     if service == "fan.set_percentage" and ent_id.startswith("switch."):
                         percentage = exec_data.get("percentage", 0)
@@ -1878,10 +1924,15 @@ class AionLogicCoordinator:
                 
                 # 2. Lokale Sirene AAN (Via media_player)
                 if speakers := self.options.get(CONF_DEFENSE_SPEAKERS):
+                    media_url = f"/{DOMAIN}_assets/sirene_battleship.mp3"
+                    from homeassistant.helpers.network import get_url
+                    try:
+                        media_url = f"{get_url(self.hass, prefer_internal=True).rstrip('/')}{media_url}"
+                    except Exception: pass                    
                     await self.hass.services.async_call("media_player", "volume_set", {"entity_id": speakers, "volume_level": 1.0}, blocking=False)
                     await self.hass.services.async_call("media_player", "play_media", {
                         "entity_id": speakers, 
-                        "media_content_id": f"/{DOMAIN}_assets/sirene_battleship.mp3", 
+                        "media_content_id": media_url, 
                         "media_content_type": "music"
                     }, blocking=False)
                     
@@ -2236,6 +2287,7 @@ class AionLogicCoordinator:
                          
                     new_options = {**self.entry.options}
                     new_options["minutes_per_degree"] = new_mpd_val
+                    self._skip_next_options_reload = True
                     self.hass.config_entries.async_update_entry(self.entry, options=new_options)
                 
                 elif has_ai_confirmed is False:
