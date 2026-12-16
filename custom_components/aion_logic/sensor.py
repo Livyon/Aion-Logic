@@ -56,8 +56,9 @@ class AionLogicScenarioSensor(SensorEntity, RestoreEntity):
         await super().async_added_to_hass()
         if (last_state := await self.async_get_last_state()) is not None:
             if last_state.state not in (STATE_UNKNOWN, STATE_UNAVAILABLE):
-                self._attr_native_value = last_state.state
-                self._attr_extra_state_attributes = dict(last_state.attributes)        
+                if not any(w in last_state.state.lower() for w in ("alarm", "brand", "inbraak", "gevaar")):
+                    self._attr_native_value = last_state.state
+                    self._attr_extra_state_attributes = dict(last_state.attributes)        
         self.async_on_remove(self.hass.bus.async_listen("aion_logic_scenario_update", self._async_handle_event))
 
 class AionLogicBackgroundSensor(SensorEntity, RestoreEntity):
