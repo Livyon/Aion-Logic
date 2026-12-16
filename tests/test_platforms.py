@@ -673,3 +673,73 @@ async def test_wave3_device_area_binary_sensor_non_numeric_tracker_and_calendar(
         await platforms[0].entities[cal_id].async_update()
     assert platforms[0].entities[cal_id].event.summary == "Lopend Overleg"
     await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_p2_platform_refinements(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Regressietest P2: Config-switches gefilterd, steady-state radar >180s, calendar browse guard, background fallback."""
+    from homeassistant.const import EntityCategory
+    mock_config_entry.add_to_hass(hass)
+    area_reg = ar.async_get(hass)
+    area = area_reg.async_create("Wasplaats")
+    ent_reg = er.async_get(hass)
+    cfg_sw = ent_reg.async_get_or_create(
+        "switch", "zigbee", "wasplaats_child_lock", suggested_object_id="wasplaats_child_lock"
+    )
+    ent_reg.async_update_entity(cfg_sw.entity_id, area_id=area.id, entity_category=EntityCategory.CONFIG)
+    lamp = ent_reg.async_get_or_create(
+        "light", "zigbee", "wasplaats_lamp", suggested_object_id="wasplaats_lamp"
+    )
+    ent_reg.async_update_entity(lamp.entity_id, area_id=area.id)
+    hass.states.async_set(cfg_sw.entity_id, "on")
+    hass.states.async_set(lamp.entity_id, "off")
+    hass.states.async_set("binary_sensor.hal_radar", "on")
+
+    await _setup_aion(
+        hass,
+        mock_config_entry,
+        options={
+            f"area_{area.id}": {"zone_name": "Wasplaats"},
+            "presence_sensors": ["binary_sensor.hal_radar"],
+            CONF_FAMILY_CALENDAR: ["calendar.gezin"],
+        },
+    )
+    active_id = ent_reg.async_get_entity_id("binary_sensor", DOMAIN, f"{mock_config_entry.entry_id}_active_{area.id}")
+    tracker_id = ent_reg.async_get_entity_id("device_tracker", DOMAIN, f"{mock_config_entry.entry_id}_binary_sensor.hal_radar_tracker")
+    bg_id = ent_reg.async_get_entity_id("sensor", DOMAIN, f"{mock_config_entry.entry_id}_background_url")
+    cal_id = ent_reg.async_get_entity_id("calendar", DOMAIN, f"{mock_config_entry.entry_id}_family_calendar_proxy")
+
+    # Config-switch op 'on' mag ruimte NIET als actief markeren
+    assert hass.states.get(active_id).state == "off"
+
+    # Steady-state radar blijft 'home' na >180s zonder nieuwe event-updates
+    future_time = dt_util.utcnow() + timedelta(seconds=240)
+    with patch("homeassistant.util.dt.utcnow", return_value=future_time):
+        async_fire_time_changed(hass, future_time)
+        await hass.async_block_till_done()
+    assert hass.states.get(tracker_id).state == "home"
+
+    # Alarm- en slash-scenario's mappen naar bestaande achtergronden zonder 404
+    hass.bus.async_fire("aion_logic_scenario_update", {"scenario": "INBRAAK ALARM", "raw_scenario": "🚨 INBRAAK ALARM"})
+    await hass.async_block_till_done()
+    assert hass.states.get(bg_id).state == f"/{DOMAIN}_assets/nacht-koud.jpg"
+    hass.bus.async_fire("aion_logic_scenario_update", {"scenario": "Dag - Mild/Warm", "raw_scenario": "dag_mild_warm"})
+    await hass.async_block_till_done()
+    assert hass.states.get(bg_id).state == f"/{DOMAIN}_assets/dag-mild-warm.jpg"
+
+    # Bladeren in verre toekomst vervuilt _next_event niet
+    now = dt_util.now()
+    service_reg_cls = type(hass.services)
+    orig_async_call = service_reg_cls.async_call
+    async def _wrapped(self, domain, service, service_data=None, *args, **kwargs):
+        if domain == "calendar" and service == "get_events" and service_data and service_data.get("entity_id") == "calendar.gezin":
+            return {"calendar.gezin": {"events": [{"summary": "Toekomst", "start": (now + timedelta(days=40)).isoformat(), "end": (now + timedelta(days=41)).isoformat()}]}}
+        return await orig_async_call(self, domain, service, service_data, *args, **kwargs)
+
+    platforms = [p for p in async_get_platforms(hass, DOMAIN) if p.domain == "calendar"]
+    with patch.object(service_reg_cls, "async_call", _wrapped):
+        await platforms[0].entities[cal_id].async_get_events(hass, now + timedelta(days=35), now + timedelta(days=45))
+    assert platforms[0].entities[cal_id].event is None
+
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
