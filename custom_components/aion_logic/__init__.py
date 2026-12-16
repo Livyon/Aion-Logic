@@ -94,7 +94,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Correcte Async registratie voor static paths
     static_path = os.path.join(hass.config.path(f"custom_components/{DOMAIN}/www"))
     await hass.http.async_register_static_paths([
-        StaticPathConfig(f"/{DOMAIN}_assets", static_path, cache_headers=False)
+        StaticPathConfig(f"/{DOMAIN}_assets", static_path, cache_headers=True)
     ])
     legacy_dash = os.path.join(static_path, "aion_logic-dashboard-code.txt")
     if os.path.exists(legacy_dash):
@@ -429,9 +429,17 @@ class AionLogicCoordinator:
                 
                 # 1. Check BLE Tags (presence_sensors)
                 for tag in self.options.get("presence_sensors", []):
-                    if self._get_state(tag) in ["home", "on", "connected"]: 
+                    t_state_obj = self.hass.states.get(tag)
+                    t_val = self._get_state(tag)
+                    if str(t_val or "").strip().lower() in ["home", "on", "connected", "true", "detected"]: 
                         is_anchored = True
                         anchor_source = f"BLE Tag ({tag})"
+                    elif t_val is not None and t_state_obj and t_state_obj.last_updated:
+                        try:
+                            if float(t_val) >= -125.0 and (dt_util.utcnow() - t_state_obj.last_updated).total_seconds() < GHOST_WINDOW_SECONDS:
+                                is_anchored = True
+                                anchor_source = f"BLE Tag RSSI ({tag})"
+                        except (ValueError, TypeError): pass                        
                     
                 # 2. Check Wi-Fi (wifi_tracker_sensors)
                 home_ssid = str(self.options.get("home_wifi_ssid", "")).strip().lower()                
@@ -1206,6 +1214,13 @@ class AionLogicCoordinator:
             "smoke_sensors": self.options.get(CONF_SMOKE_SENSORS, []),
             "fire_lights": self.options.get(CONF_FIRE_LIGHTS, []),
             "fire_shutters": self.options.get(CONF_FIRE_SHUTTERS, []),
+            "ghost_shutters": [
+                c for c in (self.options.get(CONF_FIRE_SHUTTERS) or [])
+                if (
+                    (self._get_state_attr(c, "device_class") or "").lower() not in ("garage", "gate")
+                    and not any(w in str(c).lower() for w in ("garage", "gate", "poort"))
+                )
+            ],            
             "early_bird_sensors": self.options.get(CONF_EARLY_BIRD_SENSORS, []),
             "early_bird_window": self.options.get(CONF_EARLY_BIRD_WINDOW, 60),
             CONF_PERIMETER_SENSORS: self.options.get(CONF_PERIMETER_SENSORS, []),
@@ -1780,11 +1795,41 @@ class AionLogicCoordinator:
                             except Exception: pass                        
 
                     # Fan vertaling
-                    if service == "fan.set_percentage" and ent_id.startswith("switch."):
-                        percentage = exec_data.get("percentage", 0)
-                        exec_service = "turn_on" if percentage > 0 else "turn_off"
-                        exec_domain = "switch"
-                        exec_data = {"entity_id": ent_id}
+                    if service == "fan.set_percentage":
+                        percentage = int(exec_data.get("percentage", 0) or 0)
+                        if ent_id.startswith("switch."):
+                            exec_service = "turn_on" if percentage > 0 else "turn_off"
+                            exec_domain = "switch"
+                            exec_data = {"entity_id": ent_id}
+                        elif ent_id.startswith("select."):
+                            sel_state = self.hass.states.get(ent_id)
+                            opts = (sel_state.attributes.get("options") if sel_state else None) or []
+                            if opts:
+                                if percentage <= 0:
+                                    keywords = ("off", "uit", "standby", "away", "afwezig")
+                                elif percentage <= 35:
+                                    keywords = ("low", "laag", "1", "eco", "auto", "night", "nacht")
+                                elif percentage <= 70:
+                                    keywords = ("medium", "midden", "mid", "2", "normal", "normaal")
+                                else:
+                                    keywords = ("high", "hoog", "3", "boost", "max")
+                                chosen = next((o for o in opts if any(k in str(o).lower() for k in keywords)), None)
+                                if chosen is None:
+                                    idx = 0 if percentage <= 0 else (len(opts) - 1 if percentage > 70 else min(len(opts) - 1, 1))
+                                    chosen = opts[idx]
+                                exec_domain = "select"
+                                exec_service = "select_option"
+                                exec_data = {"entity_id": ent_id, "option": chosen}
+
+                    # Hardware-Agnostische HVAC-mode fallback (bv. warmtepomp met enkel auto/heat_cool)
+                    if exec_domain == "climate" and exec_service == "set_hvac_mode" and exec_data.get("hvac_mode") == "heat":
+                        c_state = self.hass.states.get(ent_id)
+                        hvac_modes = (c_state.attributes.get("hvac_modes") if c_state else None) or []
+                        if hvac_modes and "heat" not in hvac_modes:
+                            for alt_mode in ("heat_cool", "auto"):
+                                if alt_mode in hvac_modes:
+                                    exec_data["hvac_mode"] = alt_mode
+                                    break
 
                     # --- Mypyllant Payload Formatter ---
                     if exec_domain == "mypyllant" and exec_service == "set_manual_mode_setpoint":
