@@ -2,6 +2,8 @@
 import logging
 import os
 import shutil
+import secrets
+import time
 
 from homeassistant.core import HomeAssistant
 from homeassistant.config_entries import ConfigEntry
@@ -19,7 +21,6 @@ THEME_SOURCE_FILENAME = "aion_logic_theme.yaml"
 THEME_SOURCE_SUBDIR = "themes"
 
 # --- Dashboard Constanten ---
-DASHBOARD_DESTINATION_DIR = os.path.join("custom_components", DOMAIN, "www")
 DASHBOARD_PUBLIC_FILENAME = "aion_logic-dashboard-code.txt"
 
 
@@ -48,8 +49,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
 def _save_dashboard_file(hass: HomeAssistant, dashboard_yaml: str, room_count: int) -> tuple[bool, str]:
     """Slaat de door de Cloud gegenereerde YAML op."""
     try:
-        # Definieer hier opnieuw de paden
-        dest_dir = os.path.join(hass.config.path(), "custom_components", DOMAIN, "www")
+        # Sla het bestand op buiten de publieke www-map (.storage) en verwijder eventueel oud publiek bestand
+        legacy_path = os.path.join(hass.config.path(), "custom_components", DOMAIN, "www", DASHBOARD_PUBLIC_FILENAME)
+        if os.path.exists(legacy_path):
+            try: os.remove(legacy_path)
+            except OSError: pass
+
+        dest_dir = os.path.join(hass.config.path(), ".storage")
         dest_path = os.path.join(dest_dir, DASHBOARD_PUBLIC_FILENAME)
         
         file_exists = os.path.exists(dest_path)
@@ -59,8 +65,11 @@ def _save_dashboard_file(hass: HomeAssistant, dashboard_yaml: str, room_count: i
             
         with open(dest_path, "w", encoding="utf-8") as f:
             f.write(dashboard_yaml)
-            
-        link_url = f"/{DOMAIN}_assets/{DASHBOARD_PUBLIC_FILENAME}"
+
+        token = secrets.token_urlsafe(24)
+        tokens = hass.data.setdefault(DOMAIN, {}).setdefault("_dashboard_tokens", {})
+        tokens[token] = time.time() + 900
+        link_url = f"/api/{DOMAIN}/dashboard_code?token={token}"
         
         if file_exists:
             return True, f"⚠️ Waarschuwing: Bestaande dashboard template overschreven.\n\nNieuwe code gegenereerd voor {room_count} kamers.\n\n👉[**RECHTERMUISKNOP HIER -> OPEN IN NIEUW TABBLAD**]({link_url})\n\n*(Op mobiel: houd de link lang ingedrukt)*"
