@@ -138,7 +138,12 @@ class AionTagTracker(BaseScannerEntity):
         if state_obj and state_obj.state in ("off", "false", "not_home"):
             self._update_connection(False)
             return
-            
+
+        if state_obj and str(state_obj.state).strip().lower() in ("on", "home", "connected", "true", "detected"):
+            self._last_strong_signal = now
+            self._update_connection(True)
+            return
+        
         # Timeout van 180 seconden conform de 'consider_home' filosofie
         if self._last_strong_signal and (now - self._last_strong_signal).total_seconds() < 180:
             self._update_connection(True)
