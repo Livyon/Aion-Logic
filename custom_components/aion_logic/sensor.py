@@ -31,7 +31,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
     guardian_sensor = AionLogicGuardianSensor(hass, entry, scenario_sensor)
     async_add_entities([scenario_sensor, background_sensor, learning_sensor, guardian_sensor])
 
-class AionLogicScenarioSensor(SensorEntity):
+class AionLogicScenarioSensor(SensorEntity, RestoreEntity):
     _attr_icon = "mdi:theme-light-dark"
     _attr_should_poll = False
     _attr_name = "Aion Logic Scenario"
@@ -54,9 +54,13 @@ class AionLogicScenarioSensor(SensorEntity):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
+        if (last_state := await self.async_get_last_state()) is not None:
+            if last_state.state not in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+                self._attr_native_value = last_state.state
+                self._attr_extra_state_attributes = dict(last_state.attributes)        
         self.async_on_remove(self.hass.bus.async_listen("aion_logic_scenario_update", self._async_handle_event))
 
-class AionLogicBackgroundSensor(SensorEntity):
+class AionLogicBackgroundSensor(SensorEntity, RestoreEntity):
     _attr_icon = "mdi:image"
     _attr_should_poll = False
     _attr_name = "Aion Logic Background URL"
@@ -75,10 +79,17 @@ class AionLogicBackgroundSensor(SensorEntity):
     def _format_scenario_to_filename(self, scenario_name: str) -> str:
         if not scenario_name or scenario_name == "Onbekend": return "afwezig.jpg" 
         # Filter emojis weg die de Cloud toevoegt (zoals ⚡ en 🚨)
-        clean_name = scenario_name.replace("⚡", "").replace("🚨", "").strip()
-        normalized = clean_name.replace(' - ', '-').replace(' ', '-').replace('_', '-').lower()
+        clean_name = scenario_name
+        for sym in ("⚡", "🚨", "🔥", "📹", "👀", "🚗", "🏠", "🌙", "☀️", "👋", "🛡️", "🔓"):
+            clean_name = clean_name.replace(sym, "")
+        clean_name = clean_name.strip()
+        normalized = clean_name.replace('/', '-').replace(' - ', '-').replace(' ', '-').replace('_', '-').lower()
         if normalized in ("nacht-warmup", "early-woke-up"):
             return f"{normalized.replace('-', '_')}.jpg"
+        if any(k in normalized for k in ("brand", "inbraak", "alarm", "gevaar")):
+            return "nacht-koud.jpg"
+        if any(k in normalized for k in ("auto-detectie", "beweging-buiten", "welkom-thuis")):
+            return "dag-fris.jpg"            
         return f"{normalized}.jpg"
 
     @callback
@@ -89,6 +100,9 @@ class AionLogicBackgroundSensor(SensorEntity):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
+        if (last_state := await self.async_get_last_state()) is not None:
+            if last_state.state not in (STATE_UNKNOWN, STATE_UNAVAILABLE) and str(last_state.state).startswith("/"):
+                self._attr_native_value = last_state.state        
         self.async_on_remove(self.hass.bus.async_listen("aion_logic_scenario_update", self._async_handle_event))
 
 class AionLogicLearningSensor(SensorEntity, RestoreEntity):
@@ -188,6 +202,12 @@ class AionLogicGuardianSensor(SensorEntity):
             if (key.startswith("area_") or key.startswith("zone_")) and isinstance(zone_cfg, dict):
                 if windows := zone_cfg.get("window_sensors"): to_watch.extend(windows)
 
+        # 4. Aanwezigheid & zon voor directe Guard herberekening
+        if persons := options.get("person_entities"): to_watch.extend(persons)
+        if wifis := options.get("wifi_tracker_sensors"): to_watch.extend(wifis)
+        if tags := options.get("presence_sensors"): to_watch.extend(tags)
+        to_watch.append("sun.sun")
+        
         # 4. Updates via Event Bus (Scenario & Switch changes)
         self.async_on_remove(self.hass.bus.async_listen("aion_logic_scenario_update", self._update_guardian_state))
         self.async_on_remove(self.hass.bus.async_listen("state_changed", self._async_check_switch_change))
@@ -227,7 +247,7 @@ class AionLogicGuardianSensor(SensorEntity):
     def _async_check_switch_change(self, event):
         """Luister specifiek naar Aion switches."""
         entity_id = event.data.get("entity_id")
-        if entity_id and "aion_guard" in entity_id:
+        if entity_id and ("aion_guard" in entity_id or "guest_mode" in entity_id):
             self._update_guardian_state()
 
     def _get_switch_state(self, switch_type):
@@ -326,8 +346,15 @@ class AionLogicGuardianSensor(SensorEntity):
                         
             for tag_ent in options.get("presence_sensors", []):
                 t_state = self.hass.states.get(tag_ent)
-                if t_state and str(t_state.state).lower() in ["home", "on", "connected", "true"]:
-                    is_occupied = True            
+                if t_state:
+                    t_str = str(t_state.state).strip().lower()
+                    if t_str in ["home", "on", "connected", "true", "detected"]:
+                        is_occupied = True
+                    else:
+                        try:
+                            if float(t_str) >= -125.0:
+                                is_occupied = True
+                        except ValueError: pass          
             
             raw_scen_attr = (self._scenario_sensor.extra_state_attributes or {}).get("raw_scenario")
             current_scenario = str(raw_scen_attr or self._scenario_sensor.native_value).lower()                
