@@ -6,7 +6,9 @@ on:
   pull_request:
     branches: [ "main", "master" ]
   workflow_dispatch:
-
+  repository_dispatch:
+    types: [ cloud-update ]
+    
 jobs:
   pytest:
     name: Edge Unit & Integration Tests
