@@ -1,7 +1,7 @@
 """Config flow voor Aion Logic®."""
 import voluptuous as vol
 import logging
-from typing import Any, Dict
+from typing import Any, Dict 
 
 from homeassistant.core import HomeAssistant, callback 
 from homeassistant.config_entries import ConfigFlow, ConfigEntry, OptionsFlow
