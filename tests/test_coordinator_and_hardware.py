@@ -1491,3 +1491,44 @@ async def test_p0_reload_carplay_anchor_indoor_temp_and_media_url(
     await hass.async_block_till_done()
     assert "area_wk" in coordinator._motion_timers
     await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_p2_select_ventilation_hvac_fallback_and_ble_rssi_anchor(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Regressietest P2: select.* ventilatie, climate hvac_modes fallback en BLE RSSI Anchor Guard."""
+    coordinator = await _setup_aion(
+        hass,
+        mock_config_entry,
+        options={
+            "presence_sensors": ["sensor.ble_tag_rssi"],
+            CONF_FIRE_SHUTTERS: ["cover.garage_poort", "cover.rolluik_voor"],
+        },
+    )
+    hass.states.async_set("select.duco_vent", "low", {"options": ["off", "low", "medium", "high"]})
+    hass.states.async_set("climate.warmtepomp", "off", {"hvac_modes": ["off", "heat_cool"]})
+    hass.states.async_set("cover.garage_poort", "closed", {"device_class": "garage"})
+    hass.states.async_set("cover.rolluik_voor", "closed", {"device_class": "shutter"})
+
+    select_calls = async_mock_service(hass, "select", "select_option")
+    clim_calls = async_mock_service(hass, "climate", "set_hvac_mode")
+    await coordinator._execute_actions_locked(
+        [
+            {"service": "fan.set_percentage", "data": {"entity_id": "select.duco_vent", "percentage": 100}},
+            {"service": "climate.set_hvac_mode", "data": {"entity_id": "climate.warmtepomp", "hvac_mode": "heat"}},
+        ],
+        {},
+    )
+    assert select_calls[0].data["option"] == "high"
+    assert clim_calls[0].data["hvac_mode"] == "heat_cool"
+
+    payload = coordinator._build_main_logic_payload(force_config=True)
+    assert payload["config"]["safety"]["ghost_shutters"] == ["cover.rolluik_voor"]
+
+    hass.states.async_set("sensor.ble_tag_rssi", "-68")
+    mock_api_client.trigger_main_logic.reset_mock()
+    await coordinator.async_handle_person_state_trigger(
+        SimpleNamespace(data={"entity_id": "person.kyle", "old_state": SimpleNamespace(state="home", attributes={}), "new_state": SimpleNamespace(state="not_home", attributes={})})
+    )
+    assert "person.kyle" not in coordinator._departure_timers
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
