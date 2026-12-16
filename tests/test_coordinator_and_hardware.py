@@ -1406,3 +1406,88 @@ async def test_wave4_departure_and_pending_timers_cleanup(
     assert coordinator._departure_timers == {}
     assert coordinator._pending_timers == []
     await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_p0_reload_carplay_anchor_indoor_temp_and_media_url(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Regressietest P0: Reload views, CarPlay Wi-Fi bypass, indoor temp + boiler target, absolute media URL."""
+    real_sleep = asyncio.sleep
+    coordinator = await _setup_aion(
+        hass,
+        mock_config_entry,
+        options={
+            "home_wifi_ssid": "ThuisNet",
+            "wifi_tracker_sensors": ["sensor.kyle_wifi"],
+            "boiler_entity": "water_heater.boiler",
+            "area_wk": {
+                "zone_name": "Woonkamer",
+                "lookup_prefix": "woonkamer",
+                "is_reference": True,
+                "current_temp_sensor": "sensor.wk_temp",
+            },
+        },
+    )
+
+    # 1. Reload via structurele optie-update (nieuwe zone) mag HTTP views niet dubbel registreren
+    with (
+        patch("custom_components.aion_logic.add_extra_js_url"),
+        patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)),
+    ):
+        hass.config_entries.async_update_entry(
+            mock_config_entry,
+            options={**mock_config_entry.options, "area_keuken": {"zone_name": "Keuken"}},
+        )
+        await hass.async_block_till_done()
+    coordinator = hass.data[DOMAIN][mock_config_entry.entry_id]
+    assert hass.data[DOMAIN]["_views_registered"][0].coordinator is coordinator
+
+    # 2. Vreemde Wi-Fi SSID (Wireless CarPlay) mag vertrek NIET blokkeren naast home_wifi_ssid
+    hass.states.async_set("sensor.kyle_wifi", "CarPlay-BMW")
+    mock_api_client.trigger_main_logic.reset_mock()
+    await coordinator.async_handle_person_state_trigger(
+        SimpleNamespace(
+            data={
+                "entity_id": "person.kyle",
+                "old_state": SimpleNamespace(state="home", attributes={}),
+                "new_state": SimpleNamespace(state="not_home", attributes={}),
+            }
+        )
+    )
+    assert "person.kyle" in coordinator._departure_timers
+
+    # 3. current_indoor_temp (uit ref zone) en boiler_target_temp in payload
+    hass.states.async_set("sensor.wk_temp", "21.2")
+    hass.states.async_set("water_heater.boiler", "eco", {"current_temperature": 48.0, "temperature": 52.0})
+    payload = coordinator._build_main_logic_payload()
+    assert payload["sensors"]["current_indoor_temp"] == 21.2
+    assert payload["sensors"]["boiler_target_temp"] == 52.0
+
+    # 4. Relatieve media_content_id wordt absoluut gemaakt voor netwerkspeakers
+    hass.states.async_set("media_player.sonos", "idle")
+    mp_play = async_mock_service(hass, "media_player", "play_media")
+    with patch("homeassistant.helpers.network.get_url", return_value="http://192.168.1.50:8123"):
+        await coordinator._execute_actions_locked(
+            [
+                {
+                    "service": "media_player.play_media",
+                    "data": {
+                        "entity_id": "media_player.sonos",
+                        "media_content_id": "/aion_logic_assets/sirene_battleship.mp3",
+                        "media_content_type": "music",
+                    },
+                }
+            ],
+            {},
+        )
+    assert mp_play[0].data["media_content_id"] == "http://192.168.1.50:8123/aion_logic_assets/sirene_battleship.mp3"
+
+    # 5. Interne MPD leerupdate wist actieve motion timers NIET
+    coordinator._motion_timers["area_wk"] = lambda: None
+    coordinator._skip_next_options_reload = True
+    hass.config_entries.async_update_entry(
+        mock_config_entry, options={**mock_config_entry.options, "minutes_per_degree": 26.0}
+    )
+    await hass.async_block_till_done()
+    assert "area_wk" in coordinator._motion_timers
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
