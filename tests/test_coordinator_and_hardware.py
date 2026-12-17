@@ -1532,3 +1532,37 @@ async def test_p2_select_ventilation_hvac_fallback_and_ble_rssi_anchor(
     )
     assert "person.kyle" not in coordinator._departure_timers
     await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_mypyllant_heat_cool_guard_and_aion_context_echo(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Regressietest Override: MyPyllant 'heat' niet resetten naar 'heat_cool' en eigen context negeren."""
+    from homeassistant.core import Context
+    coordinator = await _setup_aion(
+        hass,
+        mock_config_entry,
+        options={"area_wk": {"climate_entities": ["climate.woonkamer"]}},
+    )
+    hass.states.async_set("climate.woonkamer", "heat", {"temperature": 21.0})
+    hvac_calls = async_mock_service(hass, "climate", "set_hvac_mode")
+    sp_calls = async_mock_service(hass, "mypyllant", "set_manual_mode_setpoint")
+
+    await coordinator._execute_actions_locked(
+        [
+            {"service": "climate.set_hvac_mode", "data": {"entity_id": "climate.woonkamer", "hvac_mode": "heat_cool"}},
+            {"service": "mypyllant.set_manual_mode_setpoint", "data": {"entity_id": "climate.woonkamer", "temperature": 21.5}},
+        ],
+        {},
+    )
+    assert len(hvac_calls) == 0
+    assert len(sp_calls) == 1
+    assert len(coordinator._aion_context_ids) == 1
+
+    # Echo met eigen Aion context.id triggert geen nieuwe Cloud-call
+    mock_api_client.trigger_main_logic.reset_mock()
+    aion_ctx = Context(id=coordinator._aion_context_ids[-1])
+    hass.states.async_set("climate.woonkamer", "heat", {"temperature": 21.5}, context=aion_ctx)
+    await hass.async_block_till_done()
+    mock_api_client.trigger_main_logic.assert_not_called()
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
