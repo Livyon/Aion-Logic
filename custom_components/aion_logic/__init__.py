@@ -4,10 +4,11 @@ import asyncio
 import os
 import base64
 from typing import Any
+from collections import deque
 from datetime import time, timedelta 
 import json
 
-from homeassistant.core import HomeAssistant, callback, CoreState
+from homeassistant.core import HomeAssistant, callback, CoreState, Context
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     Platform, ATTR_ENTITY_ID, STATE_UNAVAILABLE, STATE_UNKNOWN,
@@ -172,7 +173,9 @@ class AionLogicCoordinator:
         self._fail_threshold = 3
         self._action_lock = asyncio.Lock()
         self._last_climate_cmd = {}
-        self._last_climate_cmd_time = {}        
+        self._last_climate_cmd_time = {}
+        self._aion_context_ids = deque(maxlen=200)
+        self._trigger_has_user_id = False        
 
     async def _async_extract_camera_media(self, camera_entity, timeout_live=4.0, ignore_time_limit=False):
         """Haalt het beste beeld van de camera (Live of Media Source) als base64."""
@@ -1019,6 +1022,9 @@ class AionLogicCoordinator:
                     return
                 if old_state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN) or new_state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
                     return
+                ev_ctx = getattr(event, "context", None)
+                if ev_ctx and getattr(ev_ctx, "id", None) in self._aion_context_ids:
+                    return                    
 
                 old_cur = old_state.attributes.get("current_temperature")
                 new_cur = new_state.attributes.get("current_temperature")
@@ -1345,6 +1351,7 @@ class AionLogicCoordinator:
             "previous_scenario_display": self._get_state("sensor.aion_logic_scenario"),
             "is_recent_restart": (nu - getattr(self, '_startup_time', nu)).total_seconds() < 300,
             "is_executing_actions": self._action_lock.locked(),
+            "trigger_has_user_id": getattr(self, "_trigger_has_user_id", False),
         }
 
         if context_data["is_time_simulated"]:
@@ -1680,7 +1687,8 @@ class AionLogicCoordinator:
         executed_count = 0
         is_local_climate = (self.options.get("systeem_keuze_direct", "Ambisense/MyPyllant") == "Zigbee/Lokaal")
         climate_cooldown_sec = 15 if is_local_climate else 45
-        climate_pacing_sec = 0.5 if is_local_climate else 3.0        
+        climate_pacing_sec = 0.5 if is_local_climate else 3.0
+        mode_changed_entities = set()
         
         for action in actions:
             try:
@@ -1851,10 +1859,13 @@ class AionLogicCoordinator:
                     if state_obj:
                         if exec_service == "set_hvac_mode" and exec_data.get("hvac_mode") == state_obj.state:
                             should_act = False
+                        elif exec_service == "set_hvac_mode" and exec_data.get("hvac_mode") == "heat_cool" and state_obj.state == "heat" and not is_local_climate:
+                            # MyPyllant staat na set_manual_mode_setpoint op 'heat'; overschrijven met 'heat_cool' herstelt ongewenst het ketel-klokprogramma
+                            should_act = False                            
                         elif exec_service in ["set_manual_mode_setpoint", "set_temperature"]:
                             cur_t = state_obj.attributes.get("temperature")
                             tgt_t = exec_data.get("temperature")
-                            if cur_t is not None and tgt_t is not None and float(cur_t) == float(tgt_t):
+                            if ent_id not in mode_changed_entities and cur_t is not None and tgt_t is not None and float(cur_t) == float(tgt_t):
                                 if state_obj.state in ["heat", "heat_cool", "auto"]:
                                     should_act = False                           
                         elif exec_service in ["turn_on", "turn_off"]:
@@ -1890,16 +1901,21 @@ class AionLogicCoordinator:
                         try:
                             # PRIO: Fire-and-forget om de loop vrij te houden, MAAR met rate-limit voor thermostaten
                             is_critical = exec_domain in ["climate", "mypyllant", "water_heater"]
+                            call_ctx = None
+                            if is_critical:
+                                call_ctx = Context()
+                                self._aion_context_ids.append(call_ctx.id)                            
                             
                             if exec_domain == "media_player":
                                 await self.hass.services.async_call(exec_domain, exec_service, exec_data, blocking=False)
                             else:
-                                await self.hass.services.async_call(exec_domain, exec_service, exec_data, blocking=False)
+                                await self.hass.services.async_call(exec_domain, exec_service, exec_data, blocking=False, context=call_ctx)
 
                             if exec_domain in ["climate", "mypyllant"] and exec_service in ["set_hvac_mode", "set_manual_mode_setpoint", "set_temperature"]:
                                 now_cmd_ts = dt_util.utcnow()
                                 cmd_val = exec_data.get("hvac_mode") if exec_service == "set_hvac_mode" else exec_data.get("temperature")
                                 if exec_service == "set_hvac_mode":
+                                    mode_changed_entities.add(ent_id)                                    
                                     prev_mode = self._last_climate_cmd.get((ent_id, "set_hvac_mode"))
                                     if not prev_mode or prev_mode[0] != cmd_val:
                                         self._last_climate_cmd.pop((ent_id, "set_manual_mode_setpoint"), None)
@@ -1940,12 +1956,15 @@ class AionLogicCoordinator:
             if key.startswith("area_") or key.startswith("zone_"):
                 try: 
                     for entity_id in zone_data.get("climate_entities", []):
+                        call_ctx = Context()
+                        self._aion_context_ids.append(call_ctx.id)
+                        self._last_climate_cmd_time[entity_id] = dt_util.utcnow()                        
                         if systeem == "Ambisense/MyPyllant":
-                            await self.hass.services.async_call("climate", "set_hvac_mode", {"entity_id": entity_id, "hvac_mode": "heat_cool"})
-                            await self.hass.services.async_call("mypyllant", "set_manual_mode_setpoint", {"entity_id": entity_id, "temperature": fallback_temp})
+                            await self.hass.services.async_call("climate", "set_hvac_mode", {"entity_id": entity_id, "hvac_mode": "heat_cool"}, context=call_ctx)
+                            await self.hass.services.async_call("mypyllant", "set_manual_mode_setpoint", {"entity_id": entity_id, "temperature": fallback_temp}, context=call_ctx)
                         else:
-                            await self.hass.services.async_call("climate", "set_hvac_mode", {"entity_id": entity_id, "hvac_mode": "heat"})
-                            await self.hass.services.async_call("climate", "set_temperature", {"entity_id": entity_id, "temperature": fallback_temp})
+                            await self.hass.services.async_call("climate", "set_hvac_mode", {"entity_id": entity_id, "hvac_mode": "heat"}, context=call_ctx)
+                            await self.hass.services.async_call("climate", "set_temperature", {"entity_id": entity_id, "temperature": fallback_temp}, context=call_ctx)
                 except Exception: pass
 
     async def _trigger_local_emergency(self, emergency_type: str):
@@ -2243,6 +2262,8 @@ class AionLogicCoordinator:
                                         _LOGGER.info("Geen camera gekoppeld. Niveau 2 payload zónder beeldverificatie.")
                                     break
             # --- EINDE FASE A & B ---
+            ev_ctx = getattr(event, "context", None) if event else None
+            self._trigger_has_user_id = bool(ev_ctx and getattr(ev_ctx, "user_id", None))            
             
             payload = self._build_main_logic_payload(trigger_entity_id=trigger_entity_id)
             
@@ -2384,6 +2405,7 @@ class AionLogicCoordinator:
         except Exception as e:
             _LOGGER.exception(f"Onverwachte fout: {e}")
         finally:
+            self._trigger_has_user_id = False
             await asyncio.sleep(1.5)
             self._is_running = False
 
