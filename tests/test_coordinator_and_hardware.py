@@ -1565,4 +1565,18 @@ async def test_mypyllant_heat_cool_guard_and_aion_context_echo(
     hass.states.async_set("climate.woonkamer", "heat", {"temperature": 21.5}, context=aion_ctx)
     await hass.async_block_till_done()
     mock_api_client.trigger_main_logic.assert_not_called()
+
+    # Actieknop AION_CANCEL_OVERRIDE wist lokale cooldown en geeft cancel_override_zone mee aan Cloud
+    coordinator._last_climate_cmd[("climate.woonkamer", "set_manual_mode_setpoint")] = (23.5, dt_util.utcnow())
+    coordinator._last_climate_cmd_time["climate.woonkamer"] = dt_util.utcnow()
+    mock_api_client.trigger_main_logic.reset_mock()
+    real_sleep = asyncio.sleep
+    with patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)):
+        await coordinator._async_handle_notification_action(
+            SimpleNamespace(data={"action": "AION_CANCEL_OVERRIDE:area_wk"})
+        )
+        await hass.async_block_till_done()
+    assert ("climate.woonkamer", "set_manual_mode_setpoint") not in coordinator._last_climate_cmd
+    assert mock_api_client.trigger_main_logic.call_args[0][0]["context"]["cancel_override_zone"] == "area_wk"
+    assert "climate_child_lock" in mock_api_client.trigger_main_logic.call_args[0][0]["climate_zones"]["area_wk"]    
     await hass.config_entries.async_unload(mock_config_entry.entry_id)
