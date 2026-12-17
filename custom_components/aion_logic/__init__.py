@@ -883,7 +883,21 @@ class AionLogicCoordinator:
                 except Exception: pass
             self._snooze_battery_flag = True
             await self.async_trigger_main_logic(event)
-        
+
+        elif action and action.startswith("AION_CANCEL_OVERRIDE"):
+            cancel_zone = action.split(":", 1)[1].strip() if ":" in action else "ALL"
+            _LOGGER.info(f"Thermostaat-override geannuleerd via notificatie voor: {cancel_zone}")
+            for key, zone_cfg in self.options.items():
+                if (key.startswith("area_") or key.startswith("zone_")) and isinstance(zone_cfg, dict):
+                    if cancel_zone in ("ALL", key):
+                        for ce in zone_cfg.get("climate_entities", []):
+                            self._last_climate_cmd.pop((ce, "set_hvac_mode"), None)
+                            self._last_climate_cmd.pop((ce, "set_manual_mode_setpoint"), None)
+                            self._last_climate_cmd.pop((ce, "set_temperature"), None)
+                            self._last_climate_cmd_time.pop(ce, None)
+            self._cancel_override_zone = cancel_zone
+            await self.async_trigger_main_logic(event)
+    
     async def setup_listeners(self) -> None:
         _LOGGER.debug("Registreren van Aion Logic triggers...")
         self._entity_registry = async_get_entity_registry(self.hass)
@@ -1381,6 +1395,10 @@ class AionLogicCoordinator:
             context_data["snooze_battery"] = True
             self._snooze_battery_flag = False            
 
+        if cancel_zone := getattr(self, "_cancel_override_zone", None):
+            context_data["cancel_override_zone"] = cancel_zone
+            self._cancel_override_zone = None
+        
         weather_entity = self.options.get("weather_entity")
         outdoor_temp = float(self._get_state_attr(self.options.get("weather_entity"), "temperature", 15.0) or 15.0)
         outdoor_humidity = float(self._get_state_attr(weather_entity, "humidity", 50.0) or 50.0)
@@ -1497,6 +1515,7 @@ class AionLogicCoordinator:
                     },
                     "enable_boost": value.get("enable_boost", True),
                     "is_reference": value.get("is_reference", False),
+                    "climate_child_lock": value.get("climate_child_lock", False),
                     "_all_climate_entities": value.get("climate_entities", [])
                 }
 
