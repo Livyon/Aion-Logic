@@ -9,7 +9,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import selector, area_registry, device_registry, entity_registry
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .const import DOMAIN, CONF_ACTIVATION_CODE, CONF_ENERGY_SENSOR, CONF_ENERGY_TAG, CONF_DRIVER_1_NAME, CONF_DRIVER_1_SENSOR, CONF_DRIVER_1_TRIGGER, CONF_DRIVER_1_NOTIFY, CONF_DRIVER_2_NAME, CONF_DRIVER_2_SENSOR, CONF_DRIVER_2_TRIGGER, CONF_DRIVER_2_NOTIFY, CONF_LS_COMING_HOME_ON, CONF_LS_COMING_HOME_AUTO, CONF_LS_COMING_HOME_SCENE, CONF_LS_COMING_HOME_BRIGHTNESS, CONF_LS_LEAVING_HOME_OFF, CONF_LS_LEAVING_HOME_AUTO, CONF_LS_LEAVING_HOME_SCENE, CONF_LS_NIGHT_OFF, CONF_LS_NIGHT_OFF_SCENE, CONF_LS_NIGHT_ON, CONF_LS_NIGHT_ON_SCENE, CONF_LS_NIGHT_ON_BRIGHTNESS, CONF_LS_NIGHT_AUTO, CONF_LS_MORNING_ON, CONF_LS_MORNING_SCENE, CONF_LS_MORNING_BRIGHTNESS, CONF_LS_MORNING_AUTO, CONF_LS_SUN_CHECK, CONF_DEFENSE_LIGHTS, CONF_DEFENSE_SPEAKERS, CONF_FIRE_LIGHTS, CONF_FIRE_SHUTTERS, CONF_ALARM_MSG, CONF_GUARD_MODE, GUARD_MODE_AUTONOMOUS, GUARD_MODE_MANUAL, GUARD_MODE_DISABLED, CONF_SAFETY_NET_MODE, SAFETY_NET_AWAY_ONLY, SAFETY_NET_AWAY_AND_NIGHT, SAFETY_NET_DISABLED, CONF_ALARM_PANEL, CONF_SMOKE_SENSORS, CONF_SECURITY_NOTIFY, CONF_EMERGENCY_CONTACTS, CONF_CENTRAL_VENT, CONF_ENABLE_HUMIDITY, CONF_ENABLE_NIGHT_VENT, CONF_ZONE_VENT, CONF_HUMIDITY_SENSOR, CONF_FAMILY_CALENDAR, CONF_TRAVEL_SENSOR, CONF_DRIVER_OUTDOOR_MAX, CONF_DRIVER_INDOOR_MAX, CONF_EARLY_BIRD_SENSORS, CONF_EARLY_BIRD_WINDOW, CONF_PERIMETER_SENSORS, CONF_PERIMETER_COOLDOWN 
+from .const import DOMAIN, CONF_ACTIVATION_CODE, CONF_ENERGY_SENSOR, CONF_ENERGY_TAG, CONF_DRIVER_1_NAME, CONF_DRIVER_1_SENSOR, CONF_DRIVER_1_TRIGGER, CONF_DRIVER_1_NOTIFY, CONF_DRIVER_2_NAME, CONF_DRIVER_2_SENSOR, CONF_DRIVER_2_TRIGGER, CONF_DRIVER_2_NOTIFY, CONF_LS_COMING_HOME_ON, CONF_LS_COMING_HOME_AUTO, CONF_LS_COMING_HOME_SCENE, CONF_LS_COMING_HOME_BRIGHTNESS, CONF_LS_LEAVING_HOME_OFF, CONF_LS_LEAVING_HOME_AUTO, CONF_LS_LEAVING_HOME_SCENE, CONF_LS_NIGHT_OFF, CONF_LS_NIGHT_OFF_SCENE, CONF_LS_NIGHT_ON, CONF_LS_NIGHT_ON_SCENE, CONF_LS_NIGHT_ON_BRIGHTNESS, CONF_LS_NIGHT_AUTO, CONF_LS_MORNING_ON, CONF_LS_MORNING_SCENE, CONF_LS_MORNING_BRIGHTNESS, CONF_LS_MORNING_AUTO, CONF_LS_SUN_CHECK, CONF_DEFENSE_LIGHTS, CONF_DEFENSE_SPEAKERS, CONF_FIRE_LIGHTS, CONF_FIRE_SHUTTERS, CONF_ALARM_MSG, CONF_GUARD_MODE, GUARD_MODE_AUTONOMOUS, GUARD_MODE_MANUAL, GUARD_MODE_DISABLED, CONF_SAFETY_NET_MODE, SAFETY_NET_AWAY_ONLY, SAFETY_NET_AWAY_AND_NIGHT, SAFETY_NET_DISABLED, CONF_ALARM_PANEL, CONF_SMOKE_SENSORS, CONF_SECURITY_NOTIFY, CONF_EMERGENCY_CONTACTS, CONF_CENTRAL_VENT, CONF_ENABLE_HUMIDITY, CONF_ENABLE_NIGHT_VENT, CONF_ZONE_VENT, CONF_HUMIDITY_SENSOR, CONF_FAMILY_CALENDAR, CONF_TRAVEL_SENSOR, CONF_DRIVER_OUTDOOR_MAX, CONF_DRIVER_INDOOR_MAX, CONF_EARLY_BIRD_SENSORS, CONF_EARLY_BIRD_WINDOW, CONF_PERIMETER_SENSORS, CONF_PERIMETER_COOLDOWN, SYSTEM_CORE_BASIC, SYSTEM_CORE_PRO, CONF_CH_RELAY_ENTITY, CONF_CH_SETPOINT_ENTITY, CONF_CH_ENABLE_ENTITY, CONF_CH_EMITTER_TYPE, CONF_CH_FLOW_TEMP_SENSOR, CONF_CH_RETURN_TEMP_SENSOR, CONF_CH_MODULATION_SENSOR, CONF_CH_PRESSURE_SENSOR, CONF_CH_FLAME_SENSOR, CONF_CH_FAULT_SENSOR, CONF_FALLBACK_CH_SETPOINT 
 from .api import AionLogicApiClient, ApiAuthError, ApiConnectionError
 
 _LOGGER = logging.getLogger(__name__)
@@ -80,6 +80,8 @@ def _get_entities_schema(options: dict) -> vol.Schema:
                     {"value": "Ambisense/MyPyllant", "label": "Ambisense / MyPyllant (Vaillant)"},
                     {"value": "Cloud-API (Tado/Netatmo/Nest/Overig)", "label": "Cloud-API (Tado / Netatmo / Nest / Overig)"},
                     {"value": "Zigbee/Lokaal", "label": "Lokaal (Zigbee / Thread / Matter / Z-Wave)"},
+                    {"value": SYSTEM_CORE_BASIC, "label": "Core Basic (Relais Aan/Uit + Lokale TRV's)"},
+                    {"value": SYSTEM_CORE_PRO, "label": "Core Pro (OpenTherm / eBUS / EMS + Lokale TRV's)"},                    
                 ],
                 mode=selector.SelectSelectorMode.DROPDOWN,
             )
@@ -95,6 +97,35 @@ def _get_entities_schema(options: dict) -> vol.Schema:
         # Reistijd (Optioneel)
         vol.Optional("travel_time_sensor", description={"suggested_value": options.get("travel_time_sensor")}): selector.EntitySelector({"domain": "sensor"}),
     })
+
+def _get_core_link_schema(options: dict) -> vol.Schema:
+    """Schema voor Core Link Ketel & Telemetrie (Tier 1 & Tier 2)."""
+    systeem = options.get("systeem_keuze_direct", "Ambisense/MyPyllant")
+    if systeem == SYSTEM_CORE_BASIC:
+        return vol.Schema({
+            vol.Required(CONF_CH_RELAY_ENTITY, default=options.get(CONF_CH_RELAY_ENTITY)): selector.EntitySelector({"domain": "switch"}),
+        })
+
+    return vol.Schema({
+        vol.Required(CONF_CH_SETPOINT_ENTITY, default=options.get(CONF_CH_SETPOINT_ENTITY)): selector.EntitySelector({"domain": ["number", "climate"]}),
+        vol.Optional(CONF_CH_ENABLE_ENTITY, description={"suggested_value": options.get(CONF_CH_ENABLE_ENTITY)}): selector.EntitySelector({"domain": "switch"}),
+        vol.Required(CONF_CH_EMITTER_TYPE, default=options.get(CONF_CH_EMITTER_TYPE, "radiatoren")): selector.SelectSelector(
+            selector.SelectSelectorConfig(
+                options=[
+                    {"value": "vloerverwarming", "label": "Vloerverwarming (Max 38 °C)"},
+                    {"value": "gemengd", "label": "Gemengd / LT-Radiatoren (Max 50 °C)"},
+                    {"value": "radiatoren", "label": "Radiatoren (Max 65 °C)"},
+                ],
+                mode=selector.SelectSelectorMode.DROPDOWN,
+            )
+        ),
+        vol.Optional(CONF_CH_FLOW_TEMP_SENSOR, description={"suggested_value": options.get(CONF_CH_FLOW_TEMP_SENSOR)}): selector.EntitySelector({"domain": "sensor", "device_class": "temperature"}),
+        vol.Optional(CONF_CH_RETURN_TEMP_SENSOR, description={"suggested_value": options.get(CONF_CH_RETURN_TEMP_SENSOR)}): selector.EntitySelector({"domain": "sensor", "device_class": "temperature"}),
+        vol.Optional(CONF_CH_MODULATION_SENSOR, description={"suggested_value": options.get(CONF_CH_MODULATION_SENSOR)}): selector.EntitySelector({"domain": "sensor"}),
+        vol.Optional(CONF_CH_PRESSURE_SENSOR, description={"suggested_value": options.get(CONF_CH_PRESSURE_SENSOR)}): selector.EntitySelector({"domain": "sensor", "device_class": "pressure"}),
+        vol.Optional(CONF_CH_FLAME_SENSOR, description={"suggested_value": options.get(CONF_CH_FLAME_SENSOR)}): selector.EntitySelector({"domain": ["binary_sensor", "sensor"]}),
+        vol.Optional(CONF_CH_FAULT_SENSOR, description={"suggested_value": options.get(CONF_CH_FAULT_SENSOR)}): selector.EntitySelector({"domain": ["binary_sensor", "sensor"]}),
+    })    
 
 def _get_lifestyle_schema(options: dict) -> vol.Schema:
     def _scene_default(key):
@@ -211,9 +242,12 @@ def _get_virtual_operator_schema(options: dict, notify_services: list = None) ->
     })
 
 def _get_fallback_schema(options: dict) -> vol.Schema:
-    return vol.Schema({
+    schema_dict = {
         vol.Required("fallback_temp", default=options.get("fallback_temp", 18.0)): selector.NumberSelector({"min": 10.0, "max": 25.0, "step": 0.5, "mode": "slider", "unit_of_measurement": "°C"}),
-    })
+    }
+    if options.get("systeem_keuze_direct") == SYSTEM_CORE_PRO:
+        schema_dict[vol.Required(CONF_FALLBACK_CH_SETPOINT, default=options.get(CONF_FALLBACK_CH_SETPOINT, 35.0))] = selector.NumberSelector({"min": 25.0, "max": 55.0, "step": 1.0, "mode": "slider", "unit_of_measurement": "°C"})
+    return vol.Schema(schema_dict)
 
 def _get_zone_schema_generic(zone_data: dict, zone_slot_key: str = None) -> vol.Schema:
     
@@ -224,6 +258,7 @@ def _get_zone_schema_generic(zone_data: dict, zone_slot_key: str = None) -> vol.
     return vol.Schema({
         vol.Optional("zone_name", default=zone_data.get("zone_name", "")): selector.TextSelector(),
         vol.Optional("climate_entities", default=zone_data.get("climate_entities", [])): selector.EntitySelector(selector.EntitySelectorConfig(domain="climate", multiple=True)),
+        vol.Optional("current_temp_sensor", description={"suggested_value": zone_data.get("current_temp_sensor")}): selector.EntitySelector({"domain": "sensor", "device_class": "temperature"}),
         vol.Optional("lighting_entities", description="Lichten die Aion mag bedienen (Alles Uit / Guardian)", default=zone_data.get("lighting_entities", [])): selector.EntitySelector(selector.EntitySelectorConfig(domain=["light", "switch"], multiple=True)),
         vol.Optional("motion_sensors", default=zone_data.get("motion_sensors", [])): selector.EntitySelector(selector.EntitySelectorConfig(domain=["binary_sensor", "sensor", "event"], multiple=True)),
         vol.Optional("motion_lights", default=zone_data.get("motion_lights", [])): selector.EntitySelector(selector.EntitySelectorConfig(domain=["light", "switch"], multiple=True)),
@@ -410,16 +445,20 @@ class AionLogicOptionsFlow(OptionsFlow):
         else:
             status_text = "🟢 Aion Comfort"
 
+        menu_options = {
+            # Pijler 1: De Basis
+            "general": "⚙️ Algemeen, Personen & Tijden",
+            
+            # Pijler 2: De Hardware
+            "entities": "🔌 Sensoren & Verbindingen",
+        }
+        if self.options.get("systeem_keuze_direct") in (SYSTEM_CORE_BASIC, SYSTEM_CORE_PRO):
+            menu_options["core_link"] = "Core Link Ketelsturing"
+        
         # We tonen het menu, maar injecteren de variabele in de beschrijving
         return self.async_show_menu(
             step_id="init",
-            menu_options={
-                # Pijler 1: De Basis
-                "general": "⚙️ Algemeen, Personen & Tijden",
-                
-                # Pijler 2: De Hardware
-                "entities": "🔌 Sensoren & Verbindingen",
-                
+            menu_options={**menu_options,                
                 # Pijler 3: Ruimtes (Core Business)
                 "area_selection": "🏠 Ruimtes Configureren",
                 "setpoints": "🌡️ Setpoint Profielen",
@@ -447,9 +486,33 @@ class AionLogicOptionsFlow(OptionsFlow):
             if "travel_time_sensor" not in user_dict:
                 user_dict["travel_time_sensor"] = None
             if CONF_FAMILY_CALENDAR not in user_dict:
-                user_dict[CONF_FAMILY_CALENDAR] = []                
+                user_dict[CONF_FAMILY_CALENDAR] = []
+            if user_dict.get("systeem_keuze_direct") in (SYSTEM_CORE_BASIC, SYSTEM_CORE_PRO):
+                self.options.update(user_dict)
+                self.hass.config_entries.async_update_entry(self.config_entry, options=dict(self.options))
+                self.options = dict(self.options)
+                return await self.async_step_core_link()                
             return await self._async_show_form_step(user_dict, "entities", _get_entities_schema, False)
         return await self._async_show_form_step(None, "entities", _get_entities_schema, False)
+
+    async def async_step_core_link(self, user_input=None):
+        """Configuratie van Core Basic / Core Pro ketelsturing en telemetrie."""
+        if user_input is not None:
+            user_dict = dict(user_input)
+            if self.options.get("systeem_keuze_direct") == SYSTEM_CORE_PRO:
+                for opt_key in (
+                    CONF_CH_ENABLE_ENTITY,
+                    CONF_CH_FLOW_TEMP_SENSOR,
+                    CONF_CH_RETURN_TEMP_SENSOR,
+                    CONF_CH_MODULATION_SENSOR,
+                    CONF_CH_PRESSURE_SENSOR,
+                    CONF_CH_FLAME_SENSOR,
+                    CONF_CH_FAULT_SENSOR,
+                ):
+                    if opt_key not in user_dict:
+                        user_dict[opt_key] = None
+            return await self._async_show_form_step(user_dict, "core_link", _get_core_link_schema, False)
+        return await self._async_show_form_step(None, "core_link", _get_core_link_schema, False)        
 
     async def async_step_fallback(self, user_input=None): return await self._async_show_form_step(user_input, "fallback", _get_fallback_schema, False)
     
