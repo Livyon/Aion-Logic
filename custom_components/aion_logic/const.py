@@ -89,6 +89,21 @@ CONF_ENABLE_NIGHT_VENT = "enable_night_ventilation"
 CONF_ZONE_VENT = "zone_ventilation"
 CONF_HUMIDITY_SENSOR = "humidity_sensor"
 
+# Core Link & Directe Ketelsturing (Tier 1 & Tier 2)
+SYSTEM_CORE_BASIC = "Core Basic (Aan/Uit)"
+SYSTEM_CORE_PRO = "Core Pro (OpenTherm/Modulatie)"
+CONF_CH_RELAY_ENTITY = "ch_relay_entity"
+CONF_CH_SETPOINT_ENTITY = "ch_setpoint_entity"
+CONF_CH_ENABLE_ENTITY = "ch_enable_entity"
+CONF_CH_EMITTER_TYPE = "ch_emitter_type"
+CONF_CH_FLOW_TEMP_SENSOR = "ch_flow_temp_sensor"
+CONF_CH_RETURN_TEMP_SENSOR = "ch_return_temp_sensor"
+CONF_CH_MODULATION_SENSOR = "ch_modulation_sensor"
+CONF_CH_PRESSURE_SENSOR = "ch_pressure_sensor"
+CONF_CH_FLAME_SENSOR = "ch_flame_sensor"
+CONF_CH_FAULT_SENSOR = "ch_fault_sensor"
+CONF_FALLBACK_CH_SETPOINT = "fallback_ch_setpoint"
+
 # API
 AION_LOGIC_GATEWAY_URL = "https://aion-logic-gateway-585589675470.europe-west1.run.app"
 AION_LOGIC_VERIFY_URL = "https://verify-license-585589675470.europe-west1.run.app"
