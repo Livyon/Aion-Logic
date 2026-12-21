@@ -1136,7 +1136,7 @@ class AionLogicCoordinator:
                 except (ValueError, TypeError):
                     return
                 last_val = self._last_room_temps.get(entity_id)
-                if last_val is None or abs(new_val - last_val) >= 0.2:
+                if last_val is None or round(abs(new_val - last_val), 2) >= 0.2:
                     self._last_room_temps[entity_id] = new_val
                     await self.async_trigger_main_logic(event)
 
@@ -1963,7 +1963,7 @@ class AionLogicCoordinator:
                         elif exec_domain == "number" and exec_service == "set_value":
                             if state_obj.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
                                 try:
-                                    if abs(float(state_obj.state) - float(exec_data["value"])) < 0.2:
+                                    if round(abs(float(state_obj.state) - float(exec_data["value"])), 2) < 0.2:
                                         should_act = False
                                 except (ValueError, TypeError):
                                     pass                                    
