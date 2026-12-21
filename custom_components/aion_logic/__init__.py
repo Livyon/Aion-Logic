@@ -2153,7 +2153,7 @@ class AionLogicCoordinator:
                             min_v = float(sp_state.attributes.get("min", 0)) if sp_state and sp_state.attributes.get("min") is not None else 0.0
                             await self.hass.services.async_call("number", "set_value", {"entity_id": sp_ent, "value": max(0.0, min_v)}, blocking=False)
                         elif str(sp_ent).startswith("climate."):
-+                            await self.hass.services.async_call("climate", "set_hvac_mode", {"entity_id": sp_ent, "hvac_mode": "off"}, blocking=False)                            
+                            await self.hass.services.async_call("climate", "set_hvac_mode", {"entity_id": sp_ent, "hvac_mode": "off"}, blocking=False)                            
 
             elif emergency_type == "intrusion":
                 # 1. Afschrikverlichting AAN
