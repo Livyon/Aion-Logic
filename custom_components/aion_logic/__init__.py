@@ -30,7 +30,7 @@ from homeassistant.helpers.entity_registry import (
 )
 import homeassistant.util.dt as dt_util
 
-from .const import DOMAIN, CONF_ACTIVATION_CODE, CONF_ENERGY_SENSOR, CONF_ENERGY_TAG, CONF_DRIVER_1_NAME, CONF_DRIVER_1_SENSOR, CONF_DRIVER_1_TRIGGER, CONF_DRIVER_1_NOTIFY, CONF_DRIVER_2_NAME, CONF_DRIVER_2_SENSOR, CONF_DRIVER_2_TRIGGER, CONF_DRIVER_2_NOTIFY, CONF_LS_COMING_HOME_ON, CONF_LS_COMING_HOME_SCENE, CONF_LS_COMING_HOME_BRIGHTNESS, CONF_LS_COMING_HOME_AUTO, CONF_LS_LEAVING_HOME_OFF, CONF_LS_LEAVING_HOME_SCENE, CONF_LS_LEAVING_HOME_AUTO, CONF_LS_NIGHT_OFF, CONF_LS_NIGHT_OFF_SCENE, CONF_LS_NIGHT_ON, CONF_LS_NIGHT_ON_SCENE, CONF_LS_NIGHT_ON_BRIGHTNESS, CONF_LS_NIGHT_AUTO, CONF_LS_MORNING_ON, CONF_LS_MORNING_SCENE, CONF_LS_MORNING_BRIGHTNESS, CONF_LS_MORNING_AUTO, CONF_LS_SUN_CHECK, CONF_ALARM_PANEL, CONF_DEFENSE_LIGHTS, CONF_DEFENSE_SPEAKERS, CONF_SMOKE_SENSORS, CONF_FIRE_LIGHTS, CONF_FIRE_SHUTTERS, CONF_GUARD_MODE, GUARD_MODE_AUTONOMOUS, GUARD_MODE_MANUAL, GUARD_MODE_DISABLED, CONF_SAFETY_NET_MODE, SAFETY_NET_AWAY_ONLY, SAFETY_NET_AWAY_AND_NIGHT, SAFETY_NET_DISABLED, CONF_SECURITY_NOTIFY, CONF_EMERGENCY_CONTACTS, CONF_ALARM_MSG, CONF_CENTRAL_VENT, CONF_ENABLE_HUMIDITY, CONF_ZONE_VENT, CONF_HUMIDITY_SENSOR, CONF_ENABLE_NIGHT_VENT, CONF_FAMILY_CALENDAR, CONF_EARLY_BIRD_SENSORS, CONF_EARLY_BIRD_WINDOW, GHOST_WINDOW_SECONDS, CONF_PERIMETER_SENSORS, CONF_PERIMETER_COOLDOWN
+from .const import DOMAIN, CONF_ACTIVATION_CODE, CONF_ENERGY_SENSOR, CONF_ENERGY_TAG, CONF_DRIVER_1_NAME, CONF_DRIVER_1_SENSOR, CONF_DRIVER_1_TRIGGER, CONF_DRIVER_1_NOTIFY, CONF_DRIVER_2_NAME, CONF_DRIVER_2_SENSOR, CONF_DRIVER_2_TRIGGER, CONF_DRIVER_2_NOTIFY, CONF_LS_COMING_HOME_ON, CONF_LS_COMING_HOME_SCENE, CONF_LS_COMING_HOME_BRIGHTNESS, CONF_LS_COMING_HOME_AUTO, CONF_LS_LEAVING_HOME_OFF, CONF_LS_LEAVING_HOME_SCENE, CONF_LS_LEAVING_HOME_AUTO, CONF_LS_NIGHT_OFF, CONF_LS_NIGHT_OFF_SCENE, CONF_LS_NIGHT_ON, CONF_LS_NIGHT_ON_SCENE, CONF_LS_NIGHT_ON_BRIGHTNESS, CONF_LS_NIGHT_AUTO, CONF_LS_MORNING_ON, CONF_LS_MORNING_SCENE, CONF_LS_MORNING_BRIGHTNESS, CONF_LS_MORNING_AUTO, CONF_LS_SUN_CHECK, CONF_ALARM_PANEL, CONF_DEFENSE_LIGHTS, CONF_DEFENSE_SPEAKERS, CONF_SMOKE_SENSORS, CONF_FIRE_LIGHTS, CONF_FIRE_SHUTTERS, CONF_GUARD_MODE, GUARD_MODE_AUTONOMOUS, GUARD_MODE_MANUAL, GUARD_MODE_DISABLED, CONF_SAFETY_NET_MODE, SAFETY_NET_AWAY_ONLY, SAFETY_NET_AWAY_AND_NIGHT, SAFETY_NET_DISABLED, CONF_SECURITY_NOTIFY, CONF_EMERGENCY_CONTACTS, CONF_ALARM_MSG, CONF_CENTRAL_VENT, CONF_ENABLE_HUMIDITY, CONF_ZONE_VENT, CONF_HUMIDITY_SENSOR, CONF_ENABLE_NIGHT_VENT, CONF_FAMILY_CALENDAR, CONF_EARLY_BIRD_SENSORS, CONF_EARLY_BIRD_WINDOW, GHOST_WINDOW_SECONDS, CONF_PERIMETER_SENSORS, CONF_PERIMETER_COOLDOWN, SYSTEM_CORE_BASIC, SYSTEM_CORE_PRO, CONF_CH_RELAY_ENTITY, CONF_CH_SETPOINT_ENTITY, CONF_CH_ENABLE_ENTITY, CONF_CH_EMITTER_TYPE, CONF_CH_FLOW_TEMP_SENSOR, CONF_CH_RETURN_TEMP_SENSOR, CONF_CH_MODULATION_SENSOR, CONF_CH_PRESSURE_SENSOR, CONF_CH_FLAME_SENSOR, CONF_CH_FAULT_SENSOR, CONF_FALLBACK_CH_SETPOINT
 from .api import AionLogicApiClient, ApiAuthError, ApiConnectionError, ApiTimeoutError
 
 _LOGGER = logging.getLogger(__name__)
@@ -175,7 +175,8 @@ class AionLogicCoordinator:
         self._last_climate_cmd = {}
         self._last_climate_cmd_time = {}
         self._aion_context_ids = deque(maxlen=200)
-        self._trigger_has_user_id = False        
+        self._trigger_has_user_id = False
+        self._last_room_temps = {}        
 
     async def _async_extract_camera_media(self, camera_entity, timeout_live=4.0, ignore_time_limit=False):
         """Haalt het beste beeld van de camera (Live of Media Source) als base64."""
@@ -1116,7 +1117,38 @@ class AionLogicCoordinator:
         # Smart Edge P1 Listener
         if p1_sensor := self.options.get("p1_meter_sensor"):
             _LOGGER.debug(f"Listener voor P1 Meter geregistreerd: {p1_sensor}")
-            self._listeners.append(async_track_state_change_event(self.hass, [p1_sensor], self.async_handle_energy_trigger))            
+            self._listeners.append(async_track_state_change_event(self.hass, [p1_sensor], self.async_handle_energy_trigger))
+
+        # Externe Ruimtetemperatuur Listener (Drempel >= 0.2 C tegen Cloud-spam)
+        room_temp_sensors = [
+            zone_cfg.get("current_temp_sensor")
+            for key, zone_cfg in self.options.items()
+            if (key.startswith("area_") or key.startswith("zone_")) and isinstance(zone_cfg, dict) and zone_cfg.get("current_temp_sensor")
+        ]
+        if room_temp_sensors:
+            async def async_handle_room_temp_trigger(event):
+                entity_id = event.data.get("entity_id")
+                new_state = event.data.get("new_state")
+                if not new_state or new_state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+                    return
+                try:
+                    new_val = float(new_state.state)
+                except (ValueError, TypeError):
+                    return
+                last_val = self._last_room_temps.get(entity_id)
+                if last_val is None or abs(new_val - last_val) >= 0.2:
+                    self._last_room_temps[entity_id] = new_val
+                    await self.async_trigger_main_logic(event)
+
+            self._listeners.append(async_track_state_change_event(self.hass, list(set(room_temp_sensors)), async_handle_room_temp_trigger))
+
+        # Ketel Foutcode Listener (Directe trigger bij ketelstoring)
+        if fault_sensor := self.options.get(CONF_CH_FAULT_SENSOR):
+            async def async_handle_boiler_fault(event):
+                new_state = event.data.get("new_state")
+                if new_state and new_state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+                    await self.async_trigger_main_logic(event)
+            self._listeners.append(async_track_state_change_event(self.hass, [fault_sensor], async_handle_boiler_fault))            
 
         # --- LOKALE LIFE-SAFETY TRIGGERS (Brand & Extern Alarm) ---
         safety_triggers =[]
@@ -1257,6 +1289,13 @@ class AionLogicCoordinator:
             "solar_orientation": self.options.get("solar_orientation", "zuid"),
             "boiler_entity": self.options.get("boiler_entity")
         }
+
+        config_data["core_link"] = {
+            "ch_relay_entity": self.options.get(CONF_CH_RELAY_ENTITY),
+            "ch_setpoint_entity": self.options.get(CONF_CH_SETPOINT_ENTITY),
+            "ch_enable_entity": self.options.get(CONF_CH_ENABLE_ENTITY),
+            "ch_emitter_type": self.options.get(CONF_CH_EMITTER_TYPE, "radiatoren"),
+        }        
         
         config_data["Auto"] = {
             "alarm_message": self.options.get(CONF_ALARM_MSG, "")
@@ -1464,6 +1503,7 @@ class AionLogicCoordinator:
                 current_temp_zone = None
                 target_temp_zone = None
                 hvac_mode_zone = None
+                trv_internal_temp = None                
                 clim_ents = value.get("climate_entities", [])
                 
                 if sensor := value.get("current_temp_sensor"):
@@ -1471,10 +1511,13 @@ class AionLogicCoordinator:
                     if val not in [None, STATE_UNKNOWN, STATE_UNAVAILABLE]:
                         try: current_temp_zone = float(val)
                         except (ValueError, TypeError): pass
-                elif clim_ents:
+                if clim_ents:
                     val = self._get_state_attr(clim_ents[0], "current_temperature")
                     if val is not None: 
-                        try: current_temp_zone = float(val)
+                        try:
+                            trv_internal_temp = float(val)
+                            if current_temp_zone is None:
+                                current_temp_zone = trv_internal_temp
                         except: pass
                         
                 if clim_ents:
@@ -1498,6 +1541,7 @@ class AionLogicCoordinator:
                 climate_zones_data[key] = {
                     "lookup_prefix": value.get("lookup_prefix"),
                     "current_temp": current_temp_zone,
+                    "trv_internal_temp": trv_internal_temp,
                     "target_temp": target_temp_zone,
                     "hvac_mode": hvac_mode_zone,
                     "last_cmd_age_sec": last_cmd_age_sec,
@@ -1567,7 +1611,26 @@ class AionLogicCoordinator:
         if boiler := self.options.get("boiler_entity"):
             payload["sensors"]["boiler_temp"] = self._get_state_attr(boiler, "current_temperature")
             payload["sensors"]["boiler_target_temp"] = self._get_state_attr(boiler, "temperature")
-            payload["sensors"]["boiler_state"] = self._get_state(boiler)        
+            payload["sensors"]["boiler_state"] = self._get_state(boiler)
+
+        if self.options.get("systeem_keuze_direct") in (SYSTEM_CORE_BASIC, SYSTEM_CORE_PRO):
+            def _get_float_state(eid):
+                v = self._get_state(eid)
+                if v is None: return None
+                try: return float(v)
+                except (ValueError, TypeError): return None
+
+            payload["sensors"]["boiler_telemetry"] = {
+                "flow_temp": _get_float_state(self.options.get(CONF_CH_FLOW_TEMP_SENSOR)),
+                "return_temp": _get_float_state(self.options.get(CONF_CH_RETURN_TEMP_SENSOR)),
+                "modulation": _get_float_state(self.options.get(CONF_CH_MODULATION_SENSOR)),
+                "pressure": _get_float_state(self.options.get(CONF_CH_PRESSURE_SENSOR)),
+                "flame": self._get_state(self.options.get(CONF_CH_FLAME_SENSOR)),
+                "fault": self._get_state(self.options.get(CONF_CH_FAULT_SENSOR)),
+                "relay_state": self._get_state(self.options.get(CONF_CH_RELAY_ENTITY)),
+                "enable_state": self._get_state(self.options.get(CONF_CH_ENABLE_ENTITY)),
+                "setpoint_state": _get_float_state(self.options.get(CONF_CH_SETPOINT_ENTITY)),
+            }        
         
         if self._needs_sync or force_config:
             payload["config"] = config_data
@@ -1698,13 +1761,13 @@ class AionLogicCoordinator:
         
         def _sort_actions(act):
             svc = act.get("service", "")
-            if isinstance(svc, str) and svc.startswith(("climate.", "mypyllant.", "water_heater.")): 
+            if isinstance(svc, str) and (svc.startswith(("climate.", "mypyllant.", "water_heater.", "number.")) or act.get("force_keepalive")): 
                 return 1
             return 0
         actions = sorted(actions, key=_sort_actions)
 
         executed_count = 0
-        is_local_climate = (self.options.get("systeem_keuze_direct", "Ambisense/MyPyllant") == "Zigbee/Lokaal")
+        is_local_climate = self.options.get("systeem_keuze_direct", "Ambisense/MyPyllant") in ("Zigbee/Lokaal", SYSTEM_CORE_BASIC, SYSTEM_CORE_PRO)
         climate_cooldown_sec = 15 if is_local_climate else 45
         climate_pacing_sec = 0.5 if is_local_climate else 3.0
         mode_changed_entities = set()
@@ -1872,6 +1935,16 @@ class AionLogicCoordinator:
                         if exec_domain == "light":
                             exec_domain = "switch"
 
+                    if exec_domain == "number" and exec_service == "set_value" and "value" in exec_data:
+                        num_state = self.hass.states.get(ent_id)
+                        if num_state:
+                            val_f = float(exec_data["value"])
+                            if (min_v := num_state.attributes.get("min")) is not None:
+                                val_f = max(float(min_v), val_f)
+                            if (max_v := num_state.attributes.get("max")) is not None:
+                                val_f = min(float(max_v), val_f)
+                            exec_data["value"] = round(val_f, 1)                            
+
                     # Smart Valve Check
                     should_act = True
                     state_obj = self.hass.states.get(ent_id)
@@ -1886,10 +1959,17 @@ class AionLogicCoordinator:
                             tgt_t = exec_data.get("temperature")
                             if ent_id not in mode_changed_entities and cur_t is not None and tgt_t is not None and float(cur_t) == float(tgt_t):
                                 if state_obj.state in ["heat", "heat_cool", "auto"]:
-                                    should_act = False                           
+                                    should_act = False
+                        elif exec_domain == "number" and exec_service == "set_value":
+                            if state_obj.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+                                try:
+                                    if abs(float(state_obj.state) - float(exec_data["value"])) < 0.2:
+                                        should_act = False
+                                except (ValueError, TypeError):
+                                    pass                                    
                         elif exec_service in ["turn_on", "turn_off"]:
                             tgt_state = "on" if exec_service == "turn_on" else "off"
-                            if state_obj.state == tgt_state:
+                            if state_obj.state == tgt_state and not (action.get("force_keepalive") and exec_service == "turn_on"):
                                 if (
                                     exec_service == "turn_on"
                                     and ent_id.startswith("light.")
@@ -1919,7 +1999,7 @@ class AionLogicCoordinator:
                     if should_act:
                         try:
                             # PRIO: Fire-and-forget om de loop vrij te houden, MAAR met rate-limit voor thermostaten
-                            is_critical = exec_domain in ["climate", "mypyllant", "water_heater"]
+                            is_critical = exec_domain in ["climate", "mypyllant", "water_heater", "number"]
                             call_ctx = None
                             if is_critical:
                                 call_ctx = Context()
@@ -1970,9 +2050,25 @@ class AionLogicCoordinator:
                     "notification_id": "aion_emergency_fallback",
                 },
                 blocking=False,
-            )        
+            )
+        any_zone_needs_heat = False
+        has_readable_zone_temp = False            
         for key, zone_data in self.options.items():
             if key.startswith("area_") or key.startswith("zone_"):
+                try:
+                    z_temp = None
+                    if r_sens := zone_data.get("current_temp_sensor"):
+                        if (rv := self._get_state(r_sens)) is not None:
+                            z_temp = float(rv)
+                    elif clim_list := zone_data.get("climate_entities"):
+                        if (cv := self._get_state_attr(clim_list[0], "current_temperature")) is not None:
+                            z_temp = float(cv)
+                    if z_temp is not None:
+                        has_readable_zone_temp = True
+                        if z_temp < float(fallback_temp):
+                            any_zone_needs_heat = True
+                except (ValueError, TypeError):
+                    pass                
                 try: 
                     for entity_id in zone_data.get("climate_entities", []):
                         call_ctx = Context()
@@ -1985,6 +2081,39 @@ class AionLogicCoordinator:
                             await self.hass.services.async_call("climate", "set_hvac_mode", {"entity_id": entity_id, "hvac_mode": "heat"}, context=call_ctx)
                             await self.hass.services.async_call("climate", "set_temperature", {"entity_id": entity_id, "temperature": fallback_temp}, context=call_ctx)
                 except Exception: pass
+
+        if not has_readable_zone_temp:
+            any_zone_needs_heat = True
+        if systeem == SYSTEM_CORE_BASIC:
+            if relay_ent := self.options.get(CONF_CH_RELAY_ENTITY):
+                try:
+                    svc = "turn_on" if any_zone_needs_heat else "turn_off"
+                    await self.hass.services.async_call("switch", svc, {"entity_id": relay_ent}, blocking=False)
+                except Exception: pass
+        elif systeem == SYSTEM_CORE_PRO:
+            fallback_ch = float(self.options.get(CONF_FALLBACK_CH_SETPOINT, 35.0))
+            if self.options.get(CONF_CH_EMITTER_TYPE) == "vloerverwarming":
+                fallback_ch = min(fallback_ch, 38.0)
+            if enable_ent := self.options.get(CONF_CH_ENABLE_ENTITY):
+                try:
+                    svc = "turn_on" if any_zone_needs_heat else "turn_off"
+                    await self.hass.services.async_call("switch", svc, {"entity_id": enable_ent}, blocking=False)
+                except Exception: pass
+            if sp_ent := self.options.get(CONF_CH_SETPOINT_ENTITY):
+                try:
+                    if str(sp_ent).startswith("number."):
+                        target_val = fallback_ch if any_zone_needs_heat else 0.0
+                        if sp_state := self.hass.states.get(sp_ent):
+                            if (min_v := sp_state.attributes.get("min")) is not None:
+                                target_val = max(float(min_v), target_val)
+                            if (max_v := sp_state.attributes.get("max")) is not None:
+                                target_val = min(float(max_v), target_val)
+                        await self.hass.services.async_call("number", "set_value", {"entity_id": sp_ent, "value": round(target_val, 1)}, blocking=False)
+                    elif str(sp_ent).startswith("climate."):
+                        await self.hass.services.async_call("climate", "set_hvac_mode", {"entity_id": sp_ent, "hvac_mode": "heat" if any_zone_needs_heat else "off"}, blocking=False)
+                        if any_zone_needs_heat:
+                            await self.hass.services.async_call("climate", "set_temperature", {"entity_id": sp_ent, "temperature": fallback_ch}, blocking=False)
+                except Exception: pass                    
 
     async def _trigger_local_emergency(self, emergency_type: str):
         """Voert kritieke levensreddende acties direct lokaal uit, zonder internet!"""
@@ -2009,6 +2138,22 @@ class AionLogicCoordinator:
                     if (key.startswith("area_") or key.startswith("zone_")) and isinstance(zone_data, dict):
                         if clim_ents := zone_data.get("climate_entities"):
                             await self.hass.services.async_call("climate", "set_hvac_mode", {"entity_id": clim_ents, "hvac_mode": "off"}, blocking=False)
+
+                # 5. Core Link Ketel UIT (Brandveiligheid)
+                systeem = self.options.get("systeem_keuze_direct", "Ambisense/MyPyllant")
+                if systeem == SYSTEM_CORE_BASIC:
+                    if relay_ent := self.options.get(CONF_CH_RELAY_ENTITY):
+                        await self.hass.services.async_call("switch", "turn_off", {"entity_id": relay_ent}, blocking=False)
+                elif systeem == SYSTEM_CORE_PRO:
+                    if enable_ent := self.options.get(CONF_CH_ENABLE_ENTITY):
+                        await self.hass.services.async_call("switch", "turn_off", {"entity_id": enable_ent}, blocking=False)
+                    if sp_ent := self.options.get(CONF_CH_SETPOINT_ENTITY):
+                        if str(sp_ent).startswith("number."):
+                            sp_state = self.hass.states.get(sp_ent)
+                            min_v = float(sp_state.attributes.get("min", 0)) if sp_state and sp_state.attributes.get("min") is not None else 0.0
+                            await self.hass.services.async_call("number", "set_value", {"entity_id": sp_ent, "value": max(0.0, min_v)}, blocking=False)
+                        elif str(sp_ent).startswith("climate."):
++                            await self.hass.services.async_call("climate", "set_hvac_mode", {"entity_id": sp_ent, "hvac_mode": "off"}, blocking=False)                            
 
             elif emergency_type == "intrusion":
                 # 1. Afschrikverlichting AAN
