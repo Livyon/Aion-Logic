@@ -17,6 +17,17 @@ from pytest_homeassistant.common import async_fire_time_changed, async_mock_serv
 from custom_components.aion_logic import AionLogicDiagnoseView
 from custom_components.aion_logic.api import ApiConnectionError, ApiTimeoutError
 from custom_components.aion_logic.const import (
+    CONF_CH_EMITTER_TYPE,
+    CONF_CH_ENABLE_ENTITY,
+    CONF_CH_FAULT_SENSOR,
+    CONF_CH_FLAME_SENSOR,
+    CONF_CH_FLOW_TEMP_SENSOR,
+    CONF_CH_MODULATION_SENSOR,
+    CONF_CH_PRESSURE_SENSOR,
+    CONF_CH_RELAY_ENTITY,
+    CONF_CH_RETURN_TEMP_SENSOR,
+    CONF_CH_SETPOINT_ENTITY,
+    CONF_FALLBACK_CH_SETPOINT,    
     CONF_CENTRAL_VENT,
     CONF_DEFENSE_LIGHTS,
     CONF_DEFENSE_SPEAKERS,
@@ -37,6 +48,8 @@ from custom_components.aion_logic.const import (
     DOMAIN,
     GUARD_MODE_AUTONOMOUS,
     GUARD_MODE_DISABLED,
+    SYSTEM_CORE_BASIC,
+    SYSTEM_CORE_PRO,
 )
 
 
@@ -1579,4 +1592,173 @@ async def test_mypyllant_heat_cool_guard_and_aion_context_echo(
     assert ("climate.woonkamer", "set_manual_mode_setpoint") not in coordinator._last_climate_cmd
     assert mock_api_client.trigger_main_logic.call_args[0][0]["context"]["cancel_override_zone"] == "area_wk"
     assert "climate_child_lock" in mock_api_client.trigger_main_logic.call_args[0][0]["climate_zones"]["area_wk"]    
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_core_pro_listeners_telemetry_trv_and_number_execution(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Test Core Pro telemetrie, 0.2C room-sensor drempel, fault-listener en number.set_value/keepalive."""
+    coordinator = await _setup_aion(
+        hass,
+        mock_config_entry,
+        options={
+            CONF_GUARD_MODE: GUARD_MODE_DISABLED,
+            "systeem_keuze_direct": SYSTEM_CORE_PRO,
+            CONF_CH_SETPOINT_ENTITY: "number.ot_ch_sp",
+            CONF_CH_ENABLE_ENTITY: "switch.ot_enable",
+            CONF_CH_EMITTER_TYPE: "vloerverwarming",
+            CONF_CH_FLOW_TEMP_SENSOR: "sensor.ot_flow",
+            CONF_CH_RETURN_TEMP_SENSOR: "sensor.ot_return",
+            CONF_CH_MODULATION_SENSOR: "sensor.ot_mod",
+            CONF_CH_PRESSURE_SENSOR: "sensor.ot_press",
+            CONF_CH_FLAME_SENSOR: "binary_sensor.ot_flame",
+            CONF_CH_FAULT_SENSOR: "sensor.ot_fault",
+            "area_wk": {
+                "lookup_prefix": "woonkamer",
+                "climate_entities": ["climate.trv_wk"],
+                "current_temp_sensor": "sensor.wk_room_temp",
+            },
+        },
+    )
+
+    hass.states.async_set("climate.trv_wk", "heat", {"current_temperature": 22.0, "temperature": 21.0})
+    hass.states.async_set("sensor.ot_flow", "42.5")
+    hass.states.async_set("sensor.ot_return", "36.0")
+    hass.states.async_set("sensor.ot_mod", "35")
+    hass.states.async_set("sensor.ot_press", "1.8")
+    hass.states.async_set("binary_sensor.ot_flame", "on")
+    hass.states.async_set("switch.ot_enable", "on")
+    hass.states.async_set("number.ot_ch_sp", "34.0", {"min": 10.0, "max": 65.0})
+
+    real_sleep = asyncio.sleep
+    mock_api_client.trigger_main_logic.reset_mock()
+    with patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)):
+        # 1. Eerste meting triggert, < 0.2 C jitter wordt overgeslagen, >= 0.2 C daling triggert opnieuw
+        hass.states.async_set("sensor.wk_room_temp", "20.0")
+        await hass.async_block_till_done()
+        assert mock_api_client.trigger_main_logic.call_count == 1
+
+        hass.states.async_set("sensor.wk_room_temp", "20.1")
+        await hass.async_block_till_done()
+        assert mock_api_client.trigger_main_logic.call_count == 1
+
+        hass.states.async_set("sensor.wk_room_temp", "19.8")
+        await hass.async_block_till_done()
+        assert mock_api_client.trigger_main_logic.call_count == 2
+
+        # 2. Ketel foutcode triggert direct
+        hass.states.async_set("sensor.ot_fault", "F28")
+        await hass.async_block_till_done()
+        assert mock_api_client.trigger_main_logic.call_count == 3
+
+    # 3. Payload controle (core_link, boiler_telemetry, trv_internal_temp + fallback)
+    payload = coordinator._build_main_logic_payload(force_config=True)
+    assert payload["config"]["core_link"]["ch_emitter_type"] == "vloerverwarming"
+    assert payload["climate_zones"]["area_wk"]["current_temp"] == 19.8
+    assert payload["climate_zones"]["area_wk"]["trv_internal_temp"] == 22.0
+    assert payload["sensors"]["boiler_telemetry"]["flow_temp"] == 42.5
+    assert payload["sensors"]["boiler_telemetry"]["pressure"] == 1.8
+    assert payload["sensors"]["boiler_telemetry"]["flame"] == "on"
+    assert payload["sensors"]["boiler_telemetry"]["fault"] == "F28"
+    assert payload["sensors"]["boiler_telemetry"]["setpoint_state"] == 34.0
+
+    hass.states.async_set("sensor.wk_room_temp", "unavailable")
+    hass.states.async_set("sensor.ot_flow", "invalid")
+    payload_fb = coordinator._build_main_logic_payload()
+    assert payload_fb["climate_zones"]["area_wk"]["current_temp"] == 22.0
+    assert payload_fb["sensors"]["boiler_telemetry"]["flow_temp"] is None
+
+    # 4. _execute_actions_locked: number.set_value min-clamping, Smart Valve en force_keepalive
+    num_calls = async_mock_service(hass, "number", "set_value")
+    sw_on_calls = async_mock_service(hass, "switch", "turn_on")
+    with patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)):
+        executed = await coordinator._execute_actions_locked(
+            [
+                {"service": "number.set_value", "data": {"entity_id": "number.ot_ch_sp", "value": 34.1}},
+                {"service": "number.set_value", "data": {"entity_id": "number.ot_ch_sp", "value": 0}},
+                {"service": "switch.turn_on", "data": {"entity_id": "switch.ot_enable"}},
+                {"service": "switch.turn_on", "data": {"entity_id": "switch.ot_enable"}, "force_keepalive": True},
+            ],
+            {},
+        )
+    assert executed == 2
+    assert len(num_calls) == 1
+    assert num_calls[0].data["value"] == 10.0
+    assert len(sw_on_calls) == 1
+    assert len(coordinator._aion_context_ids) >= 1
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+
+
+async def test_core_basic_and_core_pro_fallback_and_fire_shutoff(
+    hass: HomeAssistant, mock_config_entry, mock_api_client
+):
+    """Test Dead Man's Switch en lokale brand-noodstop voor Core Basic en Core Pro."""
+    real_sleep = asyncio.sleep
+    coordinator = await _setup_aion(
+        hass,
+        mock_config_entry,
+        options={
+            CONF_GUARD_MODE: GUARD_MODE_DISABLED,
+            "systeem_keuze_direct": SYSTEM_CORE_BASIC,
+            CONF_CH_RELAY_ENTITY: "switch.shelly_ketel",
+            "fallback_temp": 18.0,
+            "area_wk": {
+                "climate_entities": ["climate.trv_wk"],
+                "current_temp_sensor": "sensor.wk_t",
+            },
+        },
+    )
+    sw_on = async_mock_service(hass, "switch", "turn_on")
+    sw_off = async_mock_service(hass, "switch", "turn_off")
+    clim_mode = async_mock_service(hass, "climate", "set_hvac_mode")
+    clim_temp = async_mock_service(hass, "climate", "set_temperature")
+    num_calls = async_mock_service(hass, "number", "set_value")
+
+    # 1. Core Basic noodloop: te koud -> ketel AAN, warm genoeg -> ketel UIT, brand -> ketel UIT
+    hass.states.async_set("sensor.wk_t", "16.5")
+    await coordinator._activate_emergency_fallback()
+    assert sw_on[-1].data["entity_id"] == "switch.shelly_ketel"
+
+    hass.states.async_set("sensor.wk_t", "20.0")
+    await coordinator._activate_emergency_fallback()
+    assert sw_off[-1].data["entity_id"] == "switch.shelly_ketel"
+
+    await coordinator._trigger_local_emergency("fire")
+    assert sw_off[-1].data["entity_id"] == "switch.shelly_ketel"
+
+    # 2. Core Pro (number.* setpoint + vloerverwarming 38C clamp)
+    with patch("custom_components.aion_logic.asyncio.sleep", side_effect=lambda *_: real_sleep(0)):
+        hass.config_entries.async_update_entry(
+            mock_config_entry,
+            options={
+                **mock_config_entry.options,
+                "systeem_keuze_direct": SYSTEM_CORE_PRO,
+                CONF_CH_SETPOINT_ENTITY: "number.ot_sp",
+                CONF_CH_ENABLE_ENTITY: "switch.ot_en",
+                CONF_CH_EMITTER_TYPE: "vloerverwarming",
+                CONF_FALLBACK_CH_SETPOINT: 44.0,
+            },
+        )
+        await hass.async_block_till_done()
+    hass.states.async_set("number.ot_sp", "20.0", {"min": 15.0, "max": 70.0})
+    hass.states.async_set("sensor.wk_t", "16.0")
+    await coordinator._activate_emergency_fallback()
+    assert num_calls[-1].data["value"] == 38.0
+    assert sw_on[-1].data["entity_id"] == "switch.ot_en"
+
+    await coordinator._trigger_local_emergency("fire")
+    assert sw_off[-1].data["entity_id"] == "switch.ot_en"
+    assert num_calls[-1].data["value"] == 15.0
+
+    # 3. Core Pro (climate.* setpoint variant)
+    coordinator.options[CONF_CH_SETPOINT_ENTITY] = "climate.ot_ch"
+    await coordinator._activate_emergency_fallback()
+    assert clim_mode[-1].data["entity_id"] == "climate.ot_ch"
+    assert clim_mode[-1].data["hvac_mode"] == "heat"
+    assert clim_temp[-1].data["temperature"] == 38.0
+
+    await coordinator._trigger_local_emergency("fire")
+    assert clim_mode[-1].data["entity_id"] == "climate.ot_ch"
+    assert clim_mode[-1].data["hvac_mode"] == "off"
     await hass.config_entries.async_unload(mock_config_entry.entry_id)
