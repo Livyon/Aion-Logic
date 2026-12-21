@@ -11,6 +11,12 @@ from custom_components.aion_logic.api import ApiAuthError, ApiConnectionError
 from custom_components.aion_logic.const import (
     CONF_ACTIVATION_CODE,
     CONF_ALARM_PANEL,
+    CONF_CH_EMITTER_TYPE,
+    CONF_CH_ENABLE_ENTITY,
+    CONF_CH_FAULT_SENSOR,
+    CONF_CH_FLOW_TEMP_SENSOR,
+    CONF_CH_RELAY_ENTITY,
+    CONF_CH_SETPOINT_ENTITY,
     CONF_CENTRAL_VENT,
     CONF_DRIVER_1_NAME,
     CONF_DRIVER_1_NOTIFY,
@@ -18,6 +24,7 @@ from custom_components.aion_logic.const import (
     CONF_DRIVER_2_NAME,
     CONF_DRIVER_2_NOTIFY,
     CONF_DRIVER_2_SENSOR,
+    CONF_FALLBACK_CH_SETPOINT,
     CONF_ENERGY_SENSOR,
     CONF_EMERGENCY_CONTACTS,
     CONF_ENABLE_HUMIDITY,
@@ -28,6 +35,8 @@ from custom_components.aion_logic.const import (
     CONF_SECURITY_NOTIFY,
     CONF_TRAVEL_SENSOR,
     DOMAIN,
+    SYSTEM_CORE_BASIC,
+    SYSTEM_CORE_PRO,
 )
 
 
@@ -604,3 +613,111 @@ async def test_options_flow_multiple_areas_persisted_without_secret_leak(
     assert f"area_{area1.id}" in mock_config_entry.options
     assert f"area_{area2.id}" in mock_config_entry.options
     assert CONF_ACTIVATION_CODE not in mock_config_entry.options
+
+
+async def test_options_flow_core_link_basic_pro_and_room_sensor(
+    hass: HomeAssistant, mock_config_entry
+):
+    """Test Core Basic, Core Pro routing naar core_link, fallback_ch_setpoint en current_temp_sensor."""
+    mock_config_entry.add_to_hass(hass)
+    area_reg = ar.async_get(hass)
+    area = area_reg.async_create("Woonkamer")
+
+    # 0. Bij standaard systeem staat core_link niet in het menu
+    init_default = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+    assert "core_link" not in init_default["menu_options"]
+
+    # 1. Core Basic via entities -> routeert direct naar core_link
+    ent_step = await hass.config_entries.options.async_configure(
+        init_default["flow_id"], {"next_step_id": "entities"}
+    )
+    core_basic_step = await hass.config_entries.options.async_configure(
+        ent_step["flow_id"],
+        {"weather_entity": "weather.home", "systeem_keuze_direct": SYSTEM_CORE_BASIC},
+    )
+    assert core_basic_step["step_id"] == "core_link"
+    init_after_basic = await hass.config_entries.options.async_configure(
+        core_basic_step["flow_id"], {CONF_CH_RELAY_ENTITY: "switch.ketel_relais"}
+    )
+    assert init_after_basic["step_id"] == "init"
+    assert "core_link" in init_after_basic["menu_options"]
+    assert mock_config_entry.options[CONF_CH_RELAY_ENTITY] == "switch.ketel_relais"
+
+    # Fallback bij Core Basic toont geen fallback_ch_setpoint
+    fb_basic = await hass.config_entries.options.async_configure(
+        init_after_basic["flow_id"], {"next_step_id": "fallback"}
+    )
+    fb_basic_keys = {k.schema for k in fb_basic["data_schema"].schema}
+    assert CONF_FALLBACK_CH_SETPOINT not in fb_basic_keys
+    init_mid = await hass.config_entries.options.async_configure(
+        fb_basic["flow_id"], {"fallback_temp": 18.5}
+    )
+
+    # 2. Core Pro via entities -> routeert direct naar core_link met telemetrie
+    ent_step2 = await hass.config_entries.options.async_configure(
+        init_mid["flow_id"], {"next_step_id": "entities"}
+    )
+    core_pro_step = await hass.config_entries.options.async_configure(
+        ent_step2["flow_id"],
+        {"weather_entity": "weather.home", "systeem_keuze_direct": SYSTEM_CORE_PRO},
+    )
+    assert core_pro_step["step_id"] == "core_link"
+    init_after_pro = await hass.config_entries.options.async_configure(
+        core_pro_step["flow_id"],
+        {
+            CONF_CH_SETPOINT_ENTITY: "number.opentherm_ch_setpoint",
+            CONF_CH_ENABLE_ENTITY: "switch.opentherm_cv_enable",
+            CONF_CH_EMITTER_TYPE: "vloerverwarming",
+            CONF_CH_FLOW_TEMP_SENSOR: "sensor.aanvoer",
+            CONF_CH_FAULT_SENSOR: "sensor.storing",
+        },
+    )
+    assert init_after_pro["step_id"] == "init"
+    assert mock_config_entry.options[CONF_CH_EMITTER_TYPE] == "vloerverwarming"
+    assert mock_config_entry.options[CONF_CH_FLOW_TEMP_SENSOR] == "sensor.aanvoer"
+
+    # 3. Rechtstreeks openen van core_link zonder optionele velden wist oude sensoren naar None
+    core_reopen = await hass.config_entries.options.async_configure(
+        init_after_pro["flow_id"], {"next_step_id": "core_link"}
+    )
+    assert core_reopen["step_id"] == "core_link"
+    init_after_clear = await hass.config_entries.options.async_configure(
+        core_reopen["flow_id"],
+        {
+            CONF_CH_SETPOINT_ENTITY: "number.opentherm_ch_setpoint",
+            CONF_CH_EMITTER_TYPE: "radiatoren",
+        },
+    )
+    assert init_after_clear["step_id"] == "init"
+    assert mock_config_entry.options[CONF_CH_ENABLE_ENTITY] is None
+    assert mock_config_entry.options[CONF_CH_FLOW_TEMP_SENSOR] is None
+    assert mock_config_entry.options[CONF_CH_FAULT_SENSOR] is None
+
+    # 4. Fallback bij Core Pro bevat wel fallback_ch_setpoint
+    fb_pro = await hass.config_entries.options.async_configure(
+        init_after_clear["flow_id"], {"next_step_id": "fallback"}
+    )
+    fb_pro_keys = {k.schema for k in fb_pro["data_schema"].schema}
+    assert CONF_FALLBACK_CH_SETPOINT in fb_pro_keys
+    init_after_fb = await hass.config_entries.options.async_configure(
+        fb_pro["flow_id"], {"fallback_temp": 18.0, CONF_FALLBACK_CH_SETPOINT: 36.0}
+    )
+    assert mock_config_entry.options[CONF_FALLBACK_CH_SETPOINT] == 36.0
+
+    # 5. Externe ruimtetemperatuursensor opslaan via edit_area
+    sel_step = await hass.config_entries.options.async_configure(
+        init_after_fb["flow_id"], {"next_step_id": "area_selection"}
+    )
+    edit_step = await hass.config_entries.options.async_configure(
+        sel_step["flow_id"], {"selected_area": area.id}
+    )
+    saved_step = await hass.config_entries.options.async_configure(
+        edit_step["flow_id"],
+        {
+            "zone_name": "Woonkamer",
+            "lookup_prefix": "woonkamer",
+            "current_temp_sensor": "sensor.woonkamer_temp",
+        },
+    )
+    assert saved_step["step_id"] == "area_selection"
+    assert mock_config_entry.options[f"area_{area.id}"]["current_temp_sensor"] == "sensor.woonkamer_temp"
