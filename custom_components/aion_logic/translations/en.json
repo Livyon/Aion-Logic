@@ -34,6 +34,7 @@
                 "menu_options": {
                     "general": "⚙️ General, People & Times",
                     "entities": "🔌 Sensors & Connections",
+                    "core_link": "Core Link Boiler Control",
                     "area_selection": "🏠 Configure Rooms",
                     "setpoints": "🌡️ Setpoint Profiles",
                     "lifestyle": "💡 Lifestyle & Ambiance",
@@ -71,6 +72,22 @@
                     "travel_time_sensor": "Travel Time Sensor (Waze/Google)"
                 }
             },
+            "core_link": {
+                "title": "Core Link Boiler Control",
+                "description": "Link the boiler actuator and optional telemetry sensors.",
+                "data": {
+                    "ch_relay_entity": "Boiler Relay (Core Basic Switch)",
+                    "ch_setpoint_entity": "Flow Temperature Setpoint (OpenTherm / eBUS / EMS)",
+                    "ch_enable_entity": "Central Heating Enable Switch (Optional, on/off block)",
+                    "ch_emitter_type": "Heat Emitter Type (Safety Limit)",
+                    "ch_flow_temp_sensor": "Flow Temperature Sensor (Optional)",
+                    "ch_return_temp_sensor": "Return Temperature Sensor (Optional)",
+                    "ch_modulation_sensor": "Modulation Percentage Sensor (Optional)",
+                    "ch_pressure_sensor": "Water Pressure Sensor (Optional)",
+                    "ch_flame_sensor": "Burner Status Sensor (Optional)",
+                    "ch_fault_sensor": "Boiler Fault Code / Error Sensor (Optional)"
+                }
+            },
             "area_selection": {
                 "title": "Area Selection",
                 "description": "Choose a room to configure. (✅ = Already configured)",
@@ -84,6 +101,7 @@
                 "data": {
                     "zone_name": "Zone Name",
                     "climate_entities": "Thermostat(s) - Select the primary thermostat FIRST",
+                    "current_temp_sensor": "External Room Temperature Sensor (Recommended with standalone TRVs)",
                     "lighting_entities": "Lights (For Kill-Switch)",
                     "motion_sensors": "🏃‍♂️ Motion Sensors (Local Light & Smart Presence)",
                     "motion_lights": "💡 Motion Lights (Optional: Which lights respond to the sensor?)",
@@ -233,7 +251,8 @@
                 "title": "Emergency Mode",
                 "description": "Safety system for internet outages.",
                 "data": {
-                    "fallback_temp": "Emergency Temperature (°C)"
+                    "fallback_temp": "Emergency Temperature (°C)",
+                    "fallback_ch_setpoint": "Boiler Fallback Flow Temperature (Core Pro, °C)"
                 }
             },
             "sp_woonkamer": {

@@ -34,6 +34,7 @@
                 "menu_options": {
                     "general": "⚙️ Algemeen, Personen & Tijden",
                     "entities": "🔌 Sensoren & Verbindingen",
+                    "core_link": "Core Link Ketelsturing",
                     "area_selection": "🏠 Ruimtes Configureren",
                     "setpoints": "🌡️ Setpoint Profielen",
                     "lifestyle": "💡 Lifestyle & Sfeer",
@@ -71,6 +72,22 @@
                     "travel_time_sensor": "Reistijd Sensor (Waze/Google)"
                 }
             },
+            "core_link": {
+                "title": "Core Link Ketelsturing",
+                "description": "Koppel de ketel-actor en optionele telemetriesensoren.",
+                "data": {
+                    "ch_relay_entity": "Ketel Relais (Core Basic Schakelaar)",
+                    "ch_setpoint_entity": "Aanvoertemperatuur Setpoint (OpenTherm / eBUS / EMS)",
+                    "ch_enable_entity": "CV-Vrijgave Schakelaar (Optioneel, aan/uit blokkering)",
+                    "ch_emitter_type": "Type Afgiftesysteem (Veiligheidslimiet)",
+                    "ch_flow_temp_sensor": "Aanvoertemperatuur Sensor (Optioneel)",
+                    "ch_return_temp_sensor": "Retourtemperatuur Sensor (Optioneel)",
+                    "ch_modulation_sensor": "Modulatiepercentage Sensor (Optioneel)",
+                    "ch_pressure_sensor": "Waterdruk Sensor (Optioneel)",
+                    "ch_flame_sensor": "Branderstatus Sensor (Optioneel)",
+                    "ch_fault_sensor": "Ketel Foutcode / Storing Sensor (Optioneel)"
+                }
+            },            
             "area_selection": {
                 "title": "Ruimte Selectie",
                 "description": "Kies een ruimte om te configureren. (✅ = Reeds ingesteld)",
@@ -84,6 +101,7 @@
                 "data": {
                     "zone_name": "Naam van de Zone",
                     "climate_entities": "Thermostaat(en) - Selecteer de hoofdthermostaat als EERSTE",
+                    "current_temp_sensor": "Externe Ruimtetemperatuursensor (Aanbevolen bij losse TRV-kranen)",
                     "lighting_entities": "Lichten (Voor Kill-Switch)",
                     "motion_sensors": "🏃‍♂️ Bewegingssensoren (Lokaal Licht & Slimme Aanwezigheid)",
                     "motion_lights": "💡 Bewegings-Lichten (Optioneel: Welke lampen reageren op de melder?)",
@@ -233,7 +251,8 @@
                 "title": "Noodloop",
                 "description": "Veiligheidssysteem bij internetstoring.",
                 "data": {
-                    "fallback_temp": "Noodtemperatuur (°C)"
+                    "fallback_temp": "Noodtemperatuur (°C)",
+                    "fallback_ch_setpoint": "Nood-aanvoertemperatuur ketel (Core Pro, °C)"
                 }
             },
             "sp_woonkamer": {
